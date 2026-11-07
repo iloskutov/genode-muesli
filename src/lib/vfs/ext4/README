@@ -1,0 +1,20 @@
+Read-only ext2/3/4 file system for the VFS, backed by lwext4
+
+The plug-in '<ext4/>' mounts the file system of a Block session read-only.
+It reads files, directories and symbolic links, and refuses every change.
+
+! + vfs | + ext4 | label: modem
+
+'label' is the label of the Block session, empty by default. There is one
+file system per component.
+
+lwext4 1.0.0 (port 'lwext4') carries two patches:
+
+- 'sparse_hole_read.patch': zeros for the holes of sparse files. Without it,
+  a read of whole blocks over a hole returns the superblock.
+- 'csum_seed_ignore.patch': mounts file systems with the feature
+  'metadata_csum_seed', as Android formats them. With the seed ignored,
+  checksums of metadata do not match, which lwext4 only warns about.
+
+'run/vfs_ext4_pixel' reads every file of the modem firmware partition of the
+Pixel 7 through the plug-in.

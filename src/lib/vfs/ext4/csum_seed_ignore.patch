@@ -1,0 +1,27 @@
+Accept INCOMPAT_CSUM_SEED (0x2000) on read-only mounts
+
+On Linux this incompat bit means the metadata-checksum seed is stored in
+the superblock (s_checksum_seed) instead of being derived from the UUID.
+Android 16 (BP2A) formats the Pixel modem firmware partition with this
+feature, which made lwext4 refuse the mount with ENOTSUP. For our
+read-only use the bit is safe to ignore: lwext4's checksum verification
+failures are warn-only and never fail reads.
+
+--- a/src/lib/lwext4/include/ext4_types.h	2026-06-11 09:35:23.505638649 +0200
++++ b/src/lib/lwext4/include/ext4_types.h	2026-06-11 09:35:23.505538410 +0200
+@@ -294,9 +294,14 @@
+  * RECOVER - journaling in lwext4 is not supported
+  *           (probably won't be ever...)
+  * MMP - multi-mout protection (impossible scenario)
++ * BG_USE_META_CSUM (0x2000) - on Linux this bit is INCOMPAT_CSUM_SEED:
++ *           the metadata-checksum seed is stored in the superblock
++ *           instead of being derived from the UUID. Safe to ignore for
++ *           read-only mounts: checksum-verify failures are warn-only.
+  * */
+ #define EXT_FINCOM_IGNORED                                 \
+-	EXT4_FINCOM_RECOVER | EXT4_FINCOM_MMP
++	(EXT4_FINCOM_RECOVER | EXT4_FINCOM_MMP |           \
++	 EXT4_FINCOM_BG_USE_META_CSUM)
+ 
+ #if 0
+ /*TODO: Features incompatible to implement*/
