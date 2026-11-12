@@ -1,0 +1,24 @@
+adb over TCP
+
+The component 'tcp_adb' is the device side of the PC's 'adb connect': it listens on
+the TCP port 'port' (default 5555) through the libc's socket VFS and serves one
+connection at a time with the engine of 'src/lib/adb_engine' ('adb logcat',
+'adb push', 'adb pull', 'adb shell', as 'usb_adb'). A new connection replaces the
+old one, unless the host of the old one was let in: that session lasts until its
+host closes it.
+
+! config | port: 5555 | name: genode | model: Linux | device: genode
+!   + libc | socket: /socket | rng: /dev/random
+!   + vfs
+!     + dir dev    | + log
+!     + dir socket | + lwip | dhcp: yes
+!   + files
+!     + vfs | + ram
+!   + auth | keys: /keys/adb_keys
+!     + vfs
+!       + dir dev  | + jitterentropy random
+!       + dir keys | + ram
+
+<files> holds the VFS of 'adb push' and 'adb pull', <auth> the trusted keys of the
+hosts (see the README of 'usb_adb'). The scenario 'adb_lock_linux' runs it on Linux
+behind the lock screen.
