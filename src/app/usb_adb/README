@@ -19,6 +19,22 @@ Config, with an example of the values:
 The attributes are what 'adb devices -l' shows. The serial number comes from the
 config of the driver.
 
+A host gets in only after adb's authentication: it signs a random token with a
+key the device trusts, or the user allows the key it offers. The trusted keys and
+the random device are an <auth> node with a VFS of their own; a host's request is
+reported as "auth_request" and answered by the ROM "auth_answer", which the lock
+screen 'lock' provides ('adb: yes', see its README):
+
+! config | name: panther | model: Pixel 7 | device: panther
+!   + vfs | + fs
+!   + auth | keys: /keys/adb_keys
+!     + vfs
+!       + dir dev  | + jitterentropy random
+!       + dir keys | + fs
+
+Without the <auth> node every host is refused. 'auth: no' trusts every host, for
+development; the component warns about it.
+
 The PC's adb 35 needs its native USB back end, the libusb one does not report this
 device:
 

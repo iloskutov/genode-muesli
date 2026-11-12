@@ -19,6 +19,11 @@
  * carries raw bytes and ends with CLSE. Other streams are refused (CLSE).
  * One WRTE per stream waits for the host's OKAY. Config attributes 'name',
  * 'model', 'device': the ro.product.* values of the banner.
+ *
+ * A host gets the banner (CNXN) only after AUTH: its signature of a random
+ * token by a trusted key, or the user's consent to the key it offers
+ * (auth_state.h, the <auth> node). Before, nothing else is served.
+ * 'auth: no' trusts every host (development).
  */
 
 /*
@@ -38,6 +43,7 @@
 #include <usb_gadget/adb.h>
 #include <util/reconstructible.h>
 
+#include <auth_state.h>
 #include <log_file.h>
 #include <shells.h>
 #include <sync.h>
@@ -184,6 +190,38 @@ class Adb::Engine
 		bool _log_read_due   = false;
 
 		bool _connected = false;
+
+		/*
+		 * Authentication: 'auth: no' trusts every host (development), else
+		 * a host gets the banner only after its key was checked
+		 * (auth_state.h); without an <auth> node every host is refused
+		 */
+		bool const _open_mode;
+
+		Genode::Constructible<Auth_state> _auth { };
+
+		bool   _authorized = false;   /* the host of this connection */
+
+		/*
+		 * Tokens sent to the host of this connection. A host gets one per
+		 * key it tries; without a limit, a host that never reads its
+		 * replies could fill the transport before it is authorized.
+		 */
+		enum { MAX_TOKENS = 32 };
+		unsigned _tokens = 0;
+		bool   _cnxn_seen  = false;
+		Header _host_cnxn { };
+
+		bool _answer_due = false;
+
+		void _handle_answer_signal()
+		{
+			_answer_due = true;
+			_transport.wakeup_soon();
+		}
+
+		Genode::Signal_handler<Engine> _answer_handler {
+			_env.ep(), *this, &Engine::_handle_answer_signal };
 
 		/* constructed with the config's <shell> template */
 		Genode::Constructible<Shells> _shells { };
@@ -607,24 +645,105 @@ class Adb::Engine
 						_shells->input(s.local, data, len); });
 		}
 
+		void _send_banner()
+		{
+			using namespace Usb_gadget::Adb;
+
+			char banner[256];
+			Device_info const info { _name.string(), _model.string(), _device.string() };
+			unsigned const n = banner_of(info, banner, sizeof(banner));
+			_send(cnxn_reply(_host_cnxn, n, checksum((unsigned char const *)banner, n)),
+			      banner);
+		}
+
+		void _send_token()
+		{
+			using namespace Usb_gadget::Adb;
+
+			if (!_auth.constructed())
+				return;   /* without <auth> no host is trusted */
+
+			if (_tokens >= MAX_TOKENS)
+				return;
+			_tokens++;
+
+			if (!_auth->new_token())
+				return;
+
+			Genode::Const_byte_range_ptr const token = _auth->token();
+			unsigned const n = unsigned(token.num_bytes);
+			_send(Header { AUTH, Auth::TOKEN, 0, n,
+			               checksum((unsigned char const *)token.start, n) },
+			      token.start);
+		}
+
+		void _handle_auth(Header const &h, Genode::Const_byte_range_ptr const &payload)
+		{
+			if (_open_mode || _authorized || !_auth.constructed() || !_cnxn_seen)
+				return;
+
+			switch (h.arg0) {
+			case Auth::SIGNATURE:
+				if (_auth->trusted_signature(payload)) {
+					Genode::log("adb: host authorized by its key");
+					_authorized = true;
+					_send_banner();
+				} else {
+					_send_token();   /* the host tries its next key or offers it */
+				}
+				return;
+			case Auth::RSAPUBLICKEY:
+				_auth->request(payload);
+				return;
+			default:
+				return;
+			}
+		}
+
+		void _handle_answer()
+		{
+			if (!_auth.constructed())
+				return;
+
+			if (_auth->take_answer() == Auth_state::Answer::ALLOW
+			 && _connected && _cnxn_seen && !_authorized) {
+				_authorized = true;
+				_send_banner();
+			}
+		}
+
 		void _handle_message(Header const &h, Genode::Const_byte_range_ptr const &payload)
 		{
 			using namespace Usb_gadget::Adb;
 
 			switch (h.command) {
 			case CNXN:
-			{
 				_close_all();
+				if (_auth.constructed())
+					_auth->connection_reset();
 				_max_payload = cnxn_reply(h, 0, 0).arg1;
-
-				char banner[256];
-				Device_info const info { _name.string(), _model.string(), _device.string() };
-				unsigned const n = banner_of(info, banner, sizeof(banner));
+				_host_cnxn   = h;
+				_cnxn_seen   = true;
 				Genode::log("host connected (version ", Genode::Hex(h.arg0),
 				            ", max payload ", h.arg1, ")");
-				_send(cnxn_reply(h, n, checksum((unsigned char const *)banner, n)), banner);
+				if (_open_mode || _authorized)
+					_send_banner();
+				else
+					_send_token();
 				return;
+
+			case AUTH:
+				_handle_auth(h, payload);
+				return;
+			default:
+				break;
 			}
+
+			/* nothing is served before the host is authorized */
+			if (!_open_mode && !_authorized)
+				return;
+
+			switch (h.command) {
 			case OPEN:
 				_open(h, payload);
 				return;
@@ -702,7 +821,8 @@ class Adb::Engine
 		 * \param config          node with the attributes 'name', 'model',
 		 *                        'device', 'logcat_file' (a path of
 		 *                        'files_vfs'), 'logcat_window' and the
-		 *                        <shell> template (shells.h)
+		 *                        <shell> template (shells.h), 'auth' and
+		 *                        the <auth> node (auth_state.h)
 		 * \param files_vfs       VFS of adb push/pull
 		 * \param transport_name  ADB_TRANSPORT of the shells ("usb")
 		 */
@@ -716,8 +836,18 @@ class Adb::Engine
 			_files_vfs(alloc, files_vfs),
 			_logcat_file(_rel(config.attribute_value("logcat_file", Log_file::Path()))),
 			_logcat_window(config.attribute_value("logcat_window",
-			               Genode::Num_bytes { Mueslios::Log_follow::WINDOW }))
+			               Genode::Num_bytes { Mueslios::Log_follow::WINDOW })),
+			_open_mode(!config.attribute_value("auth", true))
 		{
+			if (_open_mode)
+				Genode::warning("adb: 'auth: no', every host is trusted");
+			else
+				config.with_sub_node("auth",
+					[&] (Node const &auth) {
+						_auth.construct(env, alloc, auth, _answer_handler); },
+					[&] {
+						Genode::error("adb: no <auth> configured, every host is refused"); });
+
 			config.with_sub_node("shell",
 				[&] (Node const &shell) {
 					_shells.construct(env, alloc, shell, transport_name, _io_handler); },
@@ -731,9 +861,23 @@ class Adb::Engine
 		void connected() { _connected = true; }
 
 		/**
+		 * Whether the host of the current connection was let in
+		 */
+		bool authorized() const { return _connected && _authorized; }
+
+		/**
 		 * The transport is gone, all streams are closed
 		 */
-		void disconnected() { _connected = false; _close_all(); }
+		void disconnected()
+		{
+			_connected  = false;
+			_authorized = false;
+			_cnxn_seen  = false;
+			_tokens     = 0;
+			if (_auth.constructed())
+				_auth->connection_reset();
+			_close_all();
+		}
 
 		/**
 		 * Handle one complete message of the host
@@ -761,6 +905,10 @@ class Adb::Engine
 		void wakeup()
 		{
 			_io([&] {
+				if (_answer_due) {
+					_answer_due = false;
+					_handle_answer();
+				}
 				if (!_connected) return;
 				_read_log_files();
 				_pump_all(); });

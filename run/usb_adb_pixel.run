@@ -140,7 +140,8 @@ config
     + any-service      | + parent
 
 + start usb_adb | caps: 300 | ram: 64M
-  + config | name: panther | model: Pixel 7 | device: panther
+  . 'auth: no': this scenario has no lock screen to allow a host
+  + config | name: panther | model: Pixel 7 | device: panther | auth: no
     + vfs | + fs
   + route
     + service LOG         | + child log_ring

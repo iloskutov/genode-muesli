@@ -6,8 +6,8 @@
  * A message is a 24-byte header (six little-endian u32: command, arg0,
  * arg1, data_length, data_check, magic = command ^ 0xffffffff) followed by
  * data_length bytes of payload, each sent as a USB transfer of its own
- * (AOSP adb protocol.txt). The device trusts any host: it answers CNXN
- * with CNXN, never AUTH. No Genode dependencies.
+ * (AOSP adb protocol.txt). The engine answers CNXN with AUTH unless the
+ * host is trusted (adb/auth.h). No Genode dependencies.
  */
 
 /*
