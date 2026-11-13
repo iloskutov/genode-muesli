@@ -1,0 +1,409 @@
+#
+# The phone on the Google Pixel 7, see phone.inc: two images
+#
+# The boot image (booted with 'fastboot boot') holds the base of the
+# MüesliOS image: the drivers of the board (pixel_board.inc: panel,
+# touchscreen, keys, UFS, modem), the partitions, the ext4 VFS, nitpicker,
+# and the lock screen. The power key locks and turns the panel off; while
+# locked it turns the panel off or on. After 30 s without a touch or a key
+# the panel goes off and the phone locks; a new notification or a ringing
+# call turns it on and shows on the lock screen.
+#
+# Everything else is started from 'modem_b' (GPT partition 29, 200 MiB): the
+# shell, the apps, telephony, the modem stack of 'repos/pixel' with the
+# phone's own daemons and their files, and the libraries they need. 'fs_rom'
+# serves the files of its ext4 as ROMs to those components, so each starts
+# once the file system is there. (For now the boot image still carries a
+# copy of every binary of the build, used or not: 'build_boot_image' gets
+# all build artifacts.) The run script builds that file system as
+# 'var/run/phone_pixel.modem_b.img' with the host's 'mke2fs' (e2fsprogs 1.47
+# or newer) and prints the command to flash it, which is up to the user:
+#
+#   fastboot flash modem_b var/run/phone_pixel.modem_b.img
+#
+# modem_b is the modem firmware of the other boot slot; the phone does not
+# use it while slot a is active. The modem's firmware is read from modem_a,
+# read-only, as in 'modem_stack_pixel'.
+#
+# Call audio: 'pixel_audio' in the boot image (the AoC, the sound card, the
+# amplifiers), its firmware, the vendor's mixer paths and the voice tuning
+# on modem_b, and 'audio_control', which turns the call state into the
+# driver's config: during a call the earpiece at the volume step 4 (of 6),
+# the AoC exchanging the speech with the modem; outside a call the
+# loudspeakers without the amplifiers' DSP ('amp_mode: asp'), with nothing
+# playing yet. The voice tuning, which the AoC needs to unmute a call, is
+# generated from the vendor's parameter file ('voice_tuning_from_vendor'
+# of 'repos/pixel'): a wide-band call at the earpiece.
+#
+# The files of the phone are not part of Genode: 'tool/pull_modem_files' of
+# 'repos/pixel' (the contrib archives 'pixel_modem_vendor.tar' and
+# 'pixel_modem_device.tar') and 'tool/pull_audio_firmware' (the archive
+# 'pixel_audio_firmware.tar', or the one AUDIO_FW names). Environment:
+# SIM_PIN (if the SIM has one), ATTACH_APN (default internet),
+# RIL_LOG_LEVEL (default warn).
+#
+#   make run/phone_pixel KERNEL=hw BOARD=google_pixel7
+#
+
+assert {[have_board google_pixel7]}
+
+proc env_or { name default } {
+	return [expr {[info exists ::env($name)] ? $::env($name) : $default}] }
+
+set sim_pin       [env_or SIM_PIN ""]
+set attach_apn    [env_or ATTACH_APN internet]
+set ril_log_level [env_or RIL_LOG_LEVEL warn]
+
+proc shell_rows { } {
+	return [join { "status_height: 96" "buttons_height: 160" "keyboard_height: 720"
+	               "notification_height: 260" "volume_height: 200" } " | "] }
+
+set pixel_drivers { exynos_fb ft3658_touch gs201_keys exynos_ufs pixel_modem pixel_audio }
+
+set audio_fw [file normalize [env_or AUDIO_FW \
+	[file join [genode_dir] contrib pixel_audio_firmware.tar]]]
+if {![file exists $audio_fw]} {
+	puts stderr "Error: audio firmware '$audio_fw' missing, create it with"
+	puts stderr "       '[genode_dir]/repos/pixel/tool/pull_audio_firmware'"
+	exit 1
+}
+
+#
+# The ROMs of audio_control and of the driver, from report_rom
+#
+proc phone_report_policies { } {
+	return [join {
+		"    + policy | label: pixel_audio -> config            | report: audio_control -> config"
+		"    + policy | label: audio_control -> call_state      | report: modem_link -> call_state"
+		"    + policy | label: audio_control -> audio_request   | report: faenschterli -> audio_request"
+		"      . loudspeaker, mute, call volume: the shell does not ask for them yet, the ROM stays empty"
+		""} "\n"] }
+
+#
+# The ROMs of the components on modem_b come from its file system
+#
+proc phone_rom_route { }      { return "    + service ROM | + child fs_rom\n" }
+
+#
+# One CPU per role, so that the path from a touch to the panel never waits
+# for the modem: 0-3 are Cortex-A55, 4, 5 Cortex-A78, 6, 7 Cortex-X1. On
+# base-hw a thread stays on the CPU it was created on, which is the first
+# CPU of its component's affinity: each component gets one.
+#
+#   0  services: platform, pins, storage, fs_rom, report_rom, telephony,
+#      pixel_audio (no affinity, see its start node)
+#   1  pixel_modem (by its start node, 'modem_stack.inc')
+#   2  the modem's daemons (modem_orchestrator and its children)
+#   3  rild_modem, android_prop, the daemons' file systems, the audio policy
+#   4  input: touch, keys, event_filter, nitpicker, the lock screen
+#   5  display: the panel, the window manager, its helpers, the fonts
+#   6  the shell and the keyboard
+#   7  the apps
+#
+
+#
+# No touch and no key for 30 s: the panel off, the phone locked
+#
+proc phone_lock_idle { } { return " | idle_s: 30" }
+
+proc phone_affinity { role } {
+	set cpu [dict get { services 0 modem 2 modem_services 3 audio 3
+	                    input 4 display 5 shell 6 apps 7 } $role]
+	return "  + affinity | xpos: $cpu | width: 1 | height: 1\n"
+}
+proc phone_file      { name } { return "+ child fs_rom | label: $name" }
+
+source [genode_dir]/repos/muesli/run/gui_pixel.inc
+source [genode_dir]/repos/muesli/run/phone.inc
+source [genode_dir]/repos/pixel/run/modem_pixel.inc
+source [genode_dir]/repos/pixel/run/modem_stack.inc
+
+build [concat {core init lib/ld timer} [gui_build] [phone_targets] \
+              [modem_stack_targets] {server/fs_rom driver/audio/pixel
+                                      server/record_play_mixer app/audio_control}]
+
+create_boot_directory
+
+
+#
+# The staging directory of modem_b: what the components on it need
+#
+set staging [run_dir]/modem_b
+exec rm -rf $staging
+exec mkdir -p $staging
+
+#
+# The archives of the depot and the phone's files land in the boot
+# directory, from where they move to modem_b
+#
+proc move_new_files { before } {
+	foreach f [glob -nocomplain -tails -directory [run_dir]/genode *] {
+		if {[lsearch -exact $before $f] < 0} {
+			file rename -force [run_dir]/genode/$f $::staging/$f } }
+}
+
+set before [glob -nocomplain -tails -directory [run_dir]/genode *]
+import_from_depot {*}[phone_depot_archives]
+modem_stack_import
+set fw_version [modem_stack_files]
+move_new_files $before
+
+phone_files $staging
+
+
+#
+# The audio firmware on modem_b; generated from the vendor's files: the
+# path table of audio_control and the voice tuning of a call; the exact
+# size of each image for the driver (a ROM dataspace is page-rounded)
+#
+set audio_files { aoc.bin cs35l41-dsp1-spk-prot.wmfw cs35l41-dsp1-spk-prot.bin
+                  R-cs35l41-dsp1-spk-prot.bin }
+if {[catch { exec tar xf $audio_fw -C $staging {*}$audio_files
+             exec tar xf $audio_fw -C [run_dir] mixer_paths.xml HANDSET.dat }]} {
+	puts stderr "Error: '$audio_fw' lacks files, create it anew with"
+	puts stderr "       '[genode_dir]/repos/pixel/tool/pull_audio_firmware'"
+	exit 1
+}
+# the tool's summary and warnings come on stderr, shown only if it fails
+if {[catch { exec [installed_command python3] -I \
+                  [file join [genode_dir] repos pixel tool mixer_paths_to_hid.py] \
+                  [run_dir]/mixer_paths.xml -o $staging/audio_paths 2>@1 } msg opts]
+ && [lindex [dict get $opts -errorcode] 0] eq "CHILDSTATUS"} {
+	puts stderr "Error: no path table from 'mixer_paths.xml':\n$msg"
+	exit 1
+}
+exec [installed_command python3] -I \
+	[file join [genode_dir] repos pixel tool voice_tuning_from_vendor] \
+	[run_dir]/HANDSET.dat $staging
+foreach n { 0 1 2 3 } { lappend audio_files voice_tuning.handset.$n }
+
+set settings "settings\n"
+set audio_rom_routes ""
+foreach name $audio_files {
+	append settings "+ firmware $name | size: [file size $staging/$name]\n"
+	append audio_rom_routes "    + service ROM | label: $name | + child fs_rom\n" }
+append settings "-\n"
+
+set fd [open [run_dir]/genode/audio_settings w]
+puts -nonewline $fd $settings
+close $fd
+
+
+#
+# The start nodes of the modem stack by name, adapted: the drivers stay in
+# the image, the daemons and their helpers take their ROMs from modem_b,
+# and 'rild_modem' is the phone's 'modem', with the config of 'modem_link'
+#
+proc start_nodes { text } {
+	set nodes [dict create]
+	set starts [regexp -all -indices -inline {\n\+ start ([a-z_]+)} $text]
+	set count [expr {[llength $starts]/2}]
+	for {set i 0} {$i < $count} {incr i} {
+		set first [lindex [lindex $starts [expr {2*$i}]] 0]
+		set name_range [lindex $starts [expr {2*$i + 1}]]
+		set name [string range $text {*}$name_range]
+		set last [expr {$i + 1 < $count
+		                ? [lindex [lindex $starts [expr {2*$i + 2}]] 0] - 1
+		                : [string length $text] - 1}]
+		dict set nodes $name [string range $text $first $last]
+	}
+	return $nodes
+}
+
+proc from_modem_b { node role } {
+	regsub {^(\n?\+ start [^\n]*\n)} $node "\\1[phone_affinity $role]" node
+	set one_line "  + route | + any-service | + parent"
+	if {[string first $one_line $node] >= 0} {
+		return [string map [list $one_line \
+			"  + route\n    + service ROM | + child fs_rom\n    + any-service | + parent"] $node] }
+	regsub {\n    \+ any-service} $node "\n    + service ROM | + child fs_rom\n    + any-service" node
+	return $node
+}
+
+set stack [start_nodes [modem_stack_start_nodes $fw_version $ril_log_level \
+	[string cat "  + config\n" [modem_chardev_policies "    "] "  + route"]]]
+
+set modem_drivers ""
+foreach name { vfs_fw pixel_modem } { append modem_drivers [dict get $stack $name] }
+
+set modem_daemons ""
+foreach name { vfs efs android_prop modem_orchestrator rild_modem } {
+	set role [expr {$name eq "modem_orchestrator" ? "modem" : "modem_services"}]
+	append modem_daemons [from_modem_b [dict get $stack $name] $role] }
+
+set modem_daemons [string map [list \
+	"+ start rild_modem | caps: 300 | ram: 16M" \
+	"+ start modem | caps: 300 | ram: 16M\n  + binary rild_modem" \
+	"+ parent | label: rild_modem_settings" \
+	"+ child fs_rom | label: rild_modem_settings" \
+	"label: rild_modem -> properties" \
+	"label: modem -> properties"] $modem_daemons]
+
+foreach expected { "+ start modem | caps: 300 | ram: 16M\n  + binary rild_modem"
+                   "+ child fs_rom | label: rild_modem_settings"
+                   "label: modem -> properties" } {
+	if {[string first $expected $modem_daemons] < 0} {
+		puts stderr "Error: 'rild_modem' of modem_stack.inc was not turned into 'modem'"
+		exit 1 } }
+if {[string first "+ start rild_modem" $modem_daemons] >= 0} {
+	puts stderr "Error: a start node 'rild_modem' is left"; exit 1 }
+
+#
+# The config of 'modem_link': the SIM's PIN and the APN for the modem
+#
+set modem_link_attrs "attach_apn: $attach_apn"
+if {$sim_pin ne ""} { append modem_link_attrs " | pin: $sim_pin" }
+
+set ui_nodes [string map [list "  + config | attach_apn: internet\n" \
+                               "  + config | $modem_link_attrs\n"] [phone_ui_nodes]]
+if {[string first $modem_link_attrs $ui_nodes] < 0} {
+	puts stderr "Error: the config of modem_link was not set"; exit 1 }
+
+#
+# The panel on or off, as the lock screen reports it ("lock -> display")
+#
+set drivers [string map [list \
+	"+ start exynos_fb | caps: 500 | ram: 96M\n  + config | display: on\n  + route\n" \
+	"+ start exynos_fb | caps: 500 | ram: 96M\n  + route\n    + service ROM | label: config | + child report_rom\n"] \
+	[gui_drivers]]
+if {[string first "+ child report_rom" $drivers] < 0} {
+	puts stderr "Error: the panel's config route was not set"; exit 1 }
+
+# the drivers of input and of the panel on their CPUs
+foreach { name role } { event_filter input ft3658_touch input gs201_keys input exynos_fb display } {
+	if {![regsub "(\n\\+ start $name\[^\n\]*\n)" $drivers "\\1[phone_affinity $role]" drivers]} {
+		puts stderr "Error: no start node '$name' to place"; exit 1 } }
+
+install_config [phone_config_head]$drivers {
++ start exynos_ufs | caps: 500 | ram: 128M
+  + provides | + service Block
+  + config
+    + default-policy | device: sda | writeable: no
+  + route
+    + service ROM | label: dtb | + parent | label: exynos_ufs-google_pixel7.dtb
+    + service Platform | + child platform
+    + service Dma      | + child platform
+    + service Timer    | + child timer
+    + any-service      | + parent
+
++ start part_block | ram: 10M
+  + provides | + service Block
+  + config
+    + report | partitions: yes
+    + policy | label_prefix: vfs_fw | partition: 19 | writeable: no
+      . modem_a
+    + policy | label_prefix: vfs_b  | partition: 29 | writeable: no
+      . modem_b
+  + route
+    + service Block  | + child exynos_ufs
+    + service Report | + child report_rom
+    + any-service    | + parent
+
++ start vfs_b | caps: 300 | ram: 16M
+  . the files of the phone on modem_b
+  + binary vfs
+  + provides | + service File_system
+  + config
+    + vfs | + ext4
+    + default-policy | root: / | writeable: no
+  + route
+    + service Block | + child part_block
+    + any-service   | + parent
+
++ start fs_rom | caps: 1000 | ram: 1G
+  . the files of modem_b as ROMs, a copy of a file for each client: the
+  . four daemons get android.tar (50 MB) each
+  + provides | + service ROM
+  + route
+    + service File_system | + child vfs_b
+    + any-service         | + parent
+} $modem_drivers [phone_base_nodes] $ui_nodes $modem_daemons {
++ start pixel_audio | caps: 600 | ram: 96M | managing_system: yes
+  . managing_system: SMCs to Trusty through core's system control. No
+  . affinity: a standard call and its restart must reach Trusty from the
+  . same CPU.
+  + route
+    + service ROM | label: dtb      | + parent | label: pixel_audio-google_pixel7.dtb
+    + service ROM | label: settings | + parent | label: audio_settings
+    + service ROM | label: config   | + child report_rom
+} $audio_rom_routes {    + service Platform    | + child platform
+    + service Dma         | + child platform
+    + service Pin_state   | + child gs201_pio
+    + service Pin_control | + child gs201_pio
+    + service IRQ         | + child gs201_pio
+    + service Report      | + child report_rom
+    + service Timer       | + child timer
+    + service Record      | + child mixer
+    + service Play        | + child mixer
+    + any-service         | + parent
+
++ start mixer | ram: 2M
+} [phone_affinity audio] {  . nothing plays yet: the driver's sessions stay empty, its playback PCM
+  . closed
+  + binary record_play_mixer
+  + provides
+    + service Record
+    + service Play
+  + config | jitter_ms: 10 | record_period_ms: 10 | warning_rate_ms: 1000
+    + mix left
+    + mix right
+    + mix mic_left  | + play | label: pixel_audio -> mic_left  | jitter_ms: 20
+    + mix mic_right | + play | label: pixel_audio -> mic_right | jitter_ms: 20
+    + policy | label: pixel_audio -> left  | record: left
+    + policy | label: pixel_audio -> right | record: right
+  + route
+    + service ROM    | + child fs_rom
+    + service Timer  | + child timer
+    + service Report | + child report_rom
+    + any-service    | + parent
+
++ start audio_control | ram: 2M
+} [phone_affinity audio] {  + config | amp_mode: asp | asp_gain: 6
+  + route
+    + service ROM | label: call_state    | + child report_rom
+    + service ROM | label: audio_request | + child report_rom
+    + service ROM | label: paths         | + child fs_rom | label: audio_paths
+    + service ROM    | + child fs_rom
+    + service Report | + child report_rom
+    + any-service    | + parent
+-
+}
+
+#
+# The base keeps the fonts of the lock screen; modem_b gets a copy of every
+# binary and library of the build as well, for the components it starts
+#
+foreach font { LiberationSans-Regular.ttf LiberationMono-Regular.ttf } {
+	copy_file $staging/$font [run_dir]/genode/$font }
+
+gui_install_files
+
+foreach artifact [build_artifacts] {
+	if {[file exists bin/$artifact]} {
+		exec cp -L bin/$artifact $staging/$artifact } }
+
+# the dynamic linker as the image names it
+file rename -force $staging/ld-hw.lib.so $staging/ld.lib.so
+foreach f { core-hw-google_pixel7.a hw_timer } { file delete -force $staging/$f }
+
+build_boot_image [build_artifacts]
+
+#
+# modem_b: ext4 without the features the ext4 plug-in cannot handle, as
+# large as the partition (51200 blocks of 4 KiB)
+#
+# files, not the links of the build directory, which 'mke2fs' would keep
+foreach link [exec find $staging -type l] {
+	exec cp --remove-destination -L $link $link.tmp
+	file rename -force $link.tmp $link }
+
+set image [run_dir].modem_b.img
+exec rm -f $image
+exec [installed_command mke2fs] -q -F -t ext4 -b 4096 -L modem_b \
+            -O ^has_journal,^metadata_csum,^metadata_csum_seed,^orphan_file \
+            -d $staging $image 51200
+
+puts "\nmodem_b: $image ([exec du -sh $staging | cut -f1] of files)"
+puts "flash it with: fastboot flash modem_b $image\n"
+
+run_genode_until forever

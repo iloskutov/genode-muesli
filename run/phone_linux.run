@@ -1,0 +1,41 @@
+#
+# The phone on Linux, see phone.inc
+#
+# The screen is an SDL window (540x1200, a phone at half size). F12 locks,
+# F10 and F9 are the volume keys; the modem is the stub: F6 rings, F7
+# delivers an SMS. The contacts start with those of 'phone_linux.contacts',
+# one of them the number the stub calls and texts from.
+#
+#   make run/phone_linux KERNEL=linux BOARD=linux
+#
+
+assert {[have_spec linux]}
+
+proc shell_rows { } {
+	return "status_height: 72 | buttons_height: 110 | keyboard_height: 440" }
+
+proc phone_contacts_vfs { } {
+	return [join {
+		"    + vfs"
+		"      + ram"
+		"      + import | + dir contacts | + rom store | label: phone_linux.contacts"
+		""} "\n"] }
+
+source [genode_dir]/repos/muesli/run/gui_linux.inc
+source [genode_dir]/repos/muesli/run/phone.inc
+
+build [concat {core init lib/ld timer lib/vfs_import} [gui_build] [phone_targets]]
+
+create_boot_directory
+
+import_from_depot {*}[phone_depot_archives]
+
+install_config [phone_config_head][gui_drivers][phone_base_nodes][phone_ui_nodes][phone_stub_node]-
+
+phone_files [run_dir]/genode
+copy_file [genode_dir]/repos/muesli/run/phone_linux.contacts [run_dir]/genode/
+gui_install_files
+
+build_boot_image [build_artifacts]
+
+run_genode_until forever

@@ -1,0 +1,6 @@
+contacts | next_id: 3
++ contact | id: 1 | name: Anna
+  + number | label: mobile | value: +491705550101
++ contact | id: 2 | name: Beat
+  + number | label: mobile | value: +41790000002
+-
