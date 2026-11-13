@@ -1,0 +1,197 @@
+#
+# adb behind the lock screen on Linux
+#
+# 'tcp_adb' serves adb on port 5555 of the host's tap device 'tap0'
+# (10.0.2.1/24 on the host, Genode is 10.0.2.2, 'nic_router' forwards the
+# port). A host gets in only with a key it signs the token with and the
+# device trusts; a host that offers an unknown key is asked about by
+# 'lock', and only while it is unlocked (PIN 1234, F12 locks again):
+#
+#   adb connect 10.0.2.2:5555      ->  unauthorized, while locked
+#   (unlock, "Allow once")         ->  adb devices: device
+#
+# The trusted keys live in RAM here, the random device is a PRNG seeded
+# from the host. Prerequisite on the host, as root:
+#
+#   ip tuntap add dev tap0 mode tap user $USER
+#   ip address add 10.0.2.1/24 dev tap0
+#   ip link set tap0 up
+#
+#   make run/adb_lock_linux KERNEL=linux BOARD=linux
+#
+
+assert {[have_spec linux]}
+
+source [genode_dir]/repos/muesli/run/fonts.inc
+
+build {
+	core init timer lib/ld
+	driver/framebuffer/sdl
+	driver/nic/spec/linux
+	server/nitpicker
+	server/report_rom
+	server/nic_router
+	server/vfs lib/vfs lib/vfs_ttf lib/vfs_lwip lib/vfs_xoroshiro
+	lib/libc lib/libm lib/libpng lib/zlib
+	app/menu_view lib/dialog lib/sandbox
+	app/lock
+	app/tcp_adb
+	test/nitpicker
+}
+
+create_boot_directory
+
+install_config {
+config
++ parent-provides
+  + service ROM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+
++ default | caps: 100 | ram: 1M
+
++ default-route
+  + any-service
+    + parent
+    + any-child
+
++ start timer
+  + provides | + service Timer
+
++ start fb_sdl | ram: 32M | ld: no
+  + config | width: 540 | height: 1200
+  + route
+    + service Capture | + child nitpicker
+    + service Event   | + child nitpicker
+    + any-service
+      + parent
+      + any-child
+
++ start nitpicker | ram: 8M
+  + provides
+    + service Gui
+    + service Capture
+    + service Event
+  + config | focus: rom
+    + capture
+    + event
+    + background | color: #000000
+    + domain lock    | layer: 1 | content: client | label: no | hover: always
+    + domain desktop | layer: 2 | content: client | label: no | hover: always
+    + policy | label_prefix: lock | domain: lock
+    + default-policy              | domain: desktop
+    + global-key KEY_F12 | label: lock -> keys
+  + route
+    + service ROM | label: focus | + parent | label: focus
+    + any-service
+      + parent
+      + any-child
+
++ start report_rom
+  + provides
+    + service Report
+    + service ROM
+  + config | verbose: yes
+    + policy | label: lock -> adb_request    | report: tcp_adb -> auth_request
+    + policy | label: tcp_adb -> auth_answer | report: lock -> adb_answer
+
++ start fonts | caps: 300 | ram: 8M
+  + binary vfs
+  + provides | + service File_system
+  + config
+    + vfs
+      + rom LiberationSans-Regular.ttf
+      + rom LiberationMono-Regular.ttf
+      + dir font
+        + dir title      | + ttf regular | path: /LiberationSans-Regular.ttf | size_px: 36 | cache: 512K
+        + dir text       | + ttf regular | path: /LiberationSans-Regular.ttf | size_px: 24 | cache: 256K
+        + dir annotation | + ttf regular | path: /LiberationSans-Regular.ttf | size_px: 16 | cache: 256K
+        + dir monospace  | + ttf regular | path: /LiberationMono-Regular.ttf | size_px: 22 | cache: 256K
+    + default-policy | root: /font
+
++ start lock | caps: 400 | ram: 48M
+  + config | pin: 1234 | width: 540 | height: 1200 | lock_key: KEY_F12 | adb: yes
+  + route
+    + service File_system | label_prefix: font ->  | + child fonts
+    + service ROM         | label: adb_request     | + child report_rom
+    + service Report                               | + child report_rom
+    + any-service
+      + parent
+      + any-child
+
++ start testnit
+  . the desktop below the lock screen
+
++ start nic | caps: 100 | ram: 4M | ld: no
+  + binary linux_nic
+  + config | tap: tap0
+  + route
+    + service Uplink | + child nic_router
+    + any-service
+      + parent
+      + any-child
+
++ start nic_router | caps: 200 | ram: 10M
+  + provides
+    + service Nic
+    + service Uplink
+  + config
+    + policy | label_prefix: tcp_adb | domain: downlink
+    + policy | label_prefix: nic     | domain: uplink
+    + domain uplink | interface: 10.0.2.2/24 | gateway: 10.0.2.1
+      + tcp-forward | port: 5555 | domain: downlink | to: 10.0.3.2
+    + domain downlink | interface: 10.0.3.1/24
+      + dhcp-server | ip_first: 10.0.3.2 | ip_last: 10.0.3.2
+
++ start tcp_adb | caps: 300 | ram: 24M
+  + config | port: 5555 | name: genode | model: Linux | device: genode
+    + libc | stdout: /dev/log | stderr: /dev/log | socket: /socket | rng: /dev/random
+    + vfs
+      + dir dev
+        + log
+        + rom seed
+        + xoroshiro random | seed_path: /dev/seed
+      + dir socket | + lwip | dhcp: yes
+    + files
+      + vfs | + ram
+    + auth | keys: /keys/adb_keys
+      + vfs
+        + dir dev
+          + rom seed
+          + xoroshiro random | seed_path: /dev/seed
+        + dir keys | + ram
+  + route
+    + service Nic                       | + child nic_router
+    + service ROM | label: auth_answer  | + child report_rom
+    + service Report                    | + child report_rom
+    + any-service
+      + parent
+      + any-child
+-
+}
+
+set fd [open [run_dir]/genode/focus w]
+puts $fd "focus | label: lock ->\n-"
+close $fd
+
+#
+# The random device: jitterentropy reads the cycle counter (pmccntr_el0),
+# which Linux does not let a program read; a PRNG seeded from the host
+#
+set fd [open /dev/urandom r]
+fconfigure $fd -translation binary
+set seed [read $fd 64]
+close $fd
+set fd [open [run_dir]/genode/seed w]
+fconfigure $fd -translation binary
+puts -nonewline $fd $seed
+close $fd
+
+foreach font { LiberationSans-Regular.ttf LiberationMono-Regular.ttf } {
+	copy_file [host_font $font] [run_dir]/genode/$font }
+
+build_boot_image [build_artifacts]
+
+run_genode_until forever
