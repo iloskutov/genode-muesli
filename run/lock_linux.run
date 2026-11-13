@@ -1,0 +1,12 @@
+#
+# Lock screen on Linux, see lock.inc
+#
+# The screen is an SDL window (540x1200, a phone at half size), F12 locks.
+#
+#   make run/lock_linux KERNEL=linux BOARD=linux
+#
+
+assert {[have_spec linux]}
+
+source [genode_dir]/repos/muesli/run/gui_linux.inc
+source [genode_dir]/repos/muesli/run/lock.inc

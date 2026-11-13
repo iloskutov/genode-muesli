@@ -1,0 +1,13 @@
+#
+# Lock screen on the Google Pixel 7, see lock.inc
+#
+# The panel, the touchscreen, and the keys (gui_pixel.inc), the power key
+# locks.
+#
+#   make run/lock_pixel KERNEL=hw BOARD=google_pixel7
+#
+
+assert {[have_board google_pixel7]}
+
+source [genode_dir]/repos/muesli/run/gui_pixel.inc
+source [genode_dir]/repos/muesli/run/lock.inc
