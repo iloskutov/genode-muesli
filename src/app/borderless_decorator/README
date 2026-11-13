@@ -1,0 +1,23 @@
+Decorator of 'wm' without decorations
+
+'wm' places a window where its decorator puts the window's content view.
+'borderless_decorator' draws nothing: each window of the layouter's
+"window_layout" ROM gets a content view of exactly the window's geometry,
+clipped to its target, stacked in the layout's order. A window missing from
+the layout (e.g. 'visible: no' in the layouter's rules) is hidden.
+
+It is a client of 'wm' in the decorator role:
+
+! + start wm
+!   + config
+!     + policy | label_prefix: decorator | role: decorator
+!     ...
+! + start decorator
+!   + binary borderless_decorator
+!   + route
+!     + service ROM | label: window_layout | + child report_rom
+!     + service Gui | + child wm
+!     ...
+
+The layouter needs a "decorator_margins" ROM and a "hover" ROM; without a
+decorator reporting them, empty ROMs of report_rom do.
