@@ -1,0 +1,71 @@
+The lock screen of MüesliOS: a PIN pad that covers the screen in the GUI
+server's top domain until the right PIN is entered. It is the trusted part
+of the UI; the desktop (the shell and its apps) runs below and gets no touch
+while the screen is locked. The keyboard focus is not the lock's business:
+the scenario takes it from the desktop while locked, by the "state" report
+(see 'run/phone.inc').
+
+! config | pin: 1234 | width: 1080 | height: 2400 | lock_key: KEY_POWER
+
+:pin:      the PIN, up to 15 digits; without it there is nothing to unlock
+           and the screen stays unlocked
+:width, height: the size of the view until the GUI server reports the size
+           of the screen, which then counts
+:lock_key: the key that locks (default KEY_POWER)
+:idle_s:   no touch and no key for that many seconds turn the panel off and
+           lock (default 0: never)
+:notifications: 'yes': count what came in on the lock screen, and turn the
+           panel on for it (see below)
+:adb:      'yes': answer adb's question (see below)
+
+After three wrong PINs in a row the pad is blocked for 30 s, and for twice
+as long after each further one, up to 16 minutes.
+
+The PIN pad is a dialog drawn by menu_view (Dialog API), so it needs the
+ROMs of menu_view and a File_system session "font" with the font
+directories 'title' and 'text'. Its view must be in the top domain of the
+GUI server, the lock key a global key routed to the session "keys" of
+'lock':
+
+! + domain lock | layer: 1 | content: client | label: no | hover: always
+! + policy | label_prefix: lock | domain: lock
+! + global-key KEY_POWER | label: lock -> keys
+
+Unlocked, the view stays but leaves the screen, so locking again is
+immediate. The state is reported as "state":
+
+! state | locked: yes
+
+The lock key also switches the panel: while unlocked it locks and turns the
+panel off, while locked it turns the panel off or on. The panel's state is
+reported as "display", the config of the panel's driver (e.g. 'exynos_fb');
+while it is off, the view covers the screen and taps are ignored:
+
+! config | display: off
+
+With 'idle_s', 'lock' takes the GUI server's reports "touch" and "keystate"
+as ROMs: each change restarts the idle time.
+
+With 'notifications: yes', 'lock' takes the ROMs "notifications" and
+"call_state" of telephony ('notifications', 'modem_link'). A new notification (a new 'id' or
+'serial') or a ringing call turns the panel on, and the lock screen counts
+what is pending in a block below the PIN pad, without any content:
+
+! 2 × notification
+
+the 'count' of each notification (unread messages, missed calls), a ringing
+call, and adb's question. The user unlocks and acts on them in the shell.
+
+With 'adb: yes', 'lock' also answers adb's question: a host that offers a key
+the adb engine does not trust ("adb_request" ROM, the engine's report
+"auth_request") is shown with its name and the key's fingerprint, never while
+the screen is locked. A tap answers only a question that was shown for a
+second. "Allow once" lets in the connection that asked, "Always allow" also
+trusts the key from then on. The answer goes to the engine as "adb_answer":
+
+! adb_request | id: 3 | host: user@pc | fingerprint: AB:CD:...
+! adb_answer  | id: 3 | allow: yes | always: no
+
+The scenarios 'lock_linux' and 'lock_pixel' run it on Linux, as an SDL
+window, and on the Pixel 7, 'adb_lock_linux' with 'tcp_adb' behind it, and
+'phone_linux' and 'phone_pixel' in front of the shell and the apps.
