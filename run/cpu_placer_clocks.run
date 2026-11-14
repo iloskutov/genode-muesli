@@ -1,0 +1,139 @@
+#
+# cpu_placer: clocks of the clusters with a stand-in frequency driver (Qemu)
+#
+# The stand-in (cpufreq_dummy of genode-pixel) has the clusters of the
+# Pixel 7 on 4 CPUs: cluster 2 = CPUs 0-1 (little), 3 = CPU 2 (mid),
+# 4 = CPU 3 (big); cluster 4 heats up above 2048 MHz. 'cpu_phases' keeps
+# its thread busy for 8 s, then idle for 8 s, starting on CPU 0, with the
+# policy "performance".
+#
+# Expected: the busy thread moves up, and the cluster it moves to is
+# raised right after the move; big reaches its maximum (2850 MHz) while
+# cool, is lowered step by step once the stand-in reports 85 C, never gets
+# to 95 C; mid goes to its floor once the thread left it; cluster 2
+# follows what cluster 4 at 2850 MHz requires (1401 MHz). (Cluster 2 does
+# not go to its floor here: on Qemu, sampling every 50 ms keeps CPUs 0-1
+# busy enough.)
+#
+
+assert {[have_spec arm_v8a]}
+assert {[have_spec hw]} "the scheduling groups are known on base-hw only"
+assert {[have_include power_on/qemu]}
+
+build { core lib/ld init timer server/report_rom
+        app/cpu_placer test/cpu_phases test/cpufreq_dummy }
+
+create_boot_directory
+
+install_config {
+config | prio_levels: 16
++ affinity-space | width: 4 | height: 1
+
++ parent-provides
+  + service LOG
+  + service PD
+  + service CPU
+  + service ROM
+  + service TRACE
+
++ default | caps: 100 | ram: 1M
+
++ default-route
+  + any-service
+    + parent
+    + any-child
+
++ start timer
+  + provides | + service Timer
+
++ start report_rom | ram: 2M
+  + provides
+    + service Report
+    + service ROM
+  + config
+    + policy | label: cpu_placer -> cpufreq            | report: cpufreq_dummy -> cpufreq
+    + policy | label: cpufreq_dummy -> cpufreq_request | report: cpu_placer -> cpufreq_request
+
++ start cpufreq_dummy | ram: 2M
+  + route
+    + service ROM | label: cpufreq_request | + child report_rom
+    + service Report | + child report_rom
+    + any-service
+      + parent
+      + any-child
+
++ start cpu_placer | caps: 150 | ram: 3M
+  + config | period_ms: 50 | placement_periods: 2 | verbose: yes | cpufreq: yes | margin_percent: 125 | down_hold_ms: 100 | throttle_c: 85 | restore_c: 75 | critical_c: 100 | thermal_step_ms: 250
+    + class | name: little | cpus: 0-1 | capacity: 400  | max_khz: 1803000
+    + class | name: mid    | cpus: 2   | capacity: 770  | max_khz: 2348000
+    + class | name: big    | cpus: 3   | capacity: 1024 | max_khz: 2850000
+    + cluster | id: 2 | floor_khz: 574000 | ceiling_khz: 1803000
+    + cluster | id: 3 | floor_khz: 400000 | ceiling_khz: 2348000
+    + cluster | id: 4 | floor_khz: 500000 | ceiling_khz: 2850000
+    + component | label: cpu_phases | policy: none
+      + thread | name: phases | policy: performance
+  + route
+    + service TRACE  | + parent | label:
+    + service Report | + child report_rom
+    + service ROM | label: cpufreq | + child report_rom
+    + any-service
+      + parent
+      + any-child
+
++ start cpu_phases | priority: -11 | caps: 120 | ram: 2M
+  + binary test-cpu_phases
+  + affinity | xpos: 0 | ypos: 0 | width: 1 | height: 1
+  + config | busy_ms: 8000 | idle_ms: 8000
+-
+}
+
+build_boot_image [build_artifacts]
+
+append qemu_args " -nographic -smp 4,cores=4 "
+
+#
+# Until big was throttled from its maximum to 2048 MHz, the next step of
+# the stand-in's table, where the stand-in stops heating
+#
+run_genode_until {cluster 4: 2850000 -> 2048000 kHz} 90
+
+proc fail { what } {
+	puts "Error: $what"
+	exit 1
+}
+
+proc require { pattern what } {
+	global output
+	if {![regexp $pattern $output]} { fail $what }
+}
+
+require {move cpu_phases phases from CPU [0-1] to [23]} "the busy thread did not move up"
+require {cluster 4: [0-9]+ -> 2850000 kHz}       "big did not reach its maximum while cool"
+require {cluster 4: 8[5-9] C at 2850000 kHz}     "big was not at its maximum when it got hot"
+require {cluster 3: [0-9]+ -> 400000 kHz}        "mid did not go to its floor once the thread left"
+require {cluster 2: [0-9]+ -> 1401000 kHz}       "cluster 2 was not raised to what cluster 4 at 2850 MHz requires"
+
+if {[regexp {cluster 4: (9[5-9]|1[0-9][0-9]) C} $output]} {
+	fail "big got to 95 C or more" }
+
+#
+# After each move up, the next clock change of the target's cluster raises it
+#
+set lines [split $output "\n"]
+set moves 0
+for {set i 0} {$i < [llength $lines]} {incr i} {
+	if {![regexp {move cpu_phases phases from CPU [0-9] to ([23])} [lindex $lines $i] all to]} {
+		continue }
+	set cluster [expr {$to == 2 ? 3 : 4}]
+	for {set j [expr $i + 1]} {$j < [llength $lines]} {incr j} {
+		if {[regexp "cluster $cluster: (\[0-9\]+) -> (\[0-9\]+) kHz" [lindex $lines $j] all from new]} {
+			if {$new <= $from} { fail "cluster $cluster lowered after a move to CPU $to" }
+			incr moves
+			break
+		}
+		if {[regexp {move cpu_phases} [lindex $lines $j]]} { break }
+	}
+}
+if {$moves == 0} { fail "no clock change after a move up" }
+
+puts "Test succeeded"

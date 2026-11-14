@@ -1,0 +1,144 @@
+#
+# cpu_placer: pinning through the TRACE session, label matching, groups,
+# and the 'cpu_load' report (Qemu, 4 CPUs)
+#
+# 'cpu_burner' (priority -11 of 16, kernel group "default") keeps two
+# threads busy on CPUs 0 and 1; its sessions go to init directly. The
+# placer pins 'burn_0x0' to CPU 3; a pin of 'ep' to CPU 9 is refused.
+# 'burner_pinned' (one busy thread on CPU 0) is pinned to CPU 2 by a
+# 'label_prefix' node after a catch-all node with the policy "none".
+# Expected: both pins happen, the threads stay in the group "default",
+# the 'cpu_load' report lists 'burn_0x0' on CPU 3, and the threads of
+# 'burner_pinned' never move away from CPU 2 once there.
+#
+
+build {
+	core init timer lib/ld
+	app/cpu_placer app/cpu_burner server/report_rom
+}
+
+assert {[have_include power_on/qemu]}
+assert {[have_spec hw]} "the scheduling groups are known on base-hw only"
+
+create_boot_directory
+
+install_config {
+config | prio_levels: 16
++ affinity-space | width: 4 | height: 1
+
++ parent-provides
+  + service LOG
+  + service CPU
+  + service ROM
+  + service PD
+  + service TRACE
+
++ default-route
+  + service LOG | + parent
+  + service PD  | + parent
+  + service ROM | + parent
+  + service CPU | + parent
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start report_rom | ram: 1M
+  + provides
+    + service Report
+    + service ROM
+  + config | verbose: yes
+  + route | + any-service | + parent
+
++ start cpu_placer | caps: 150 | ram: 3M
+  + config | period_ms: 100 | verbose: yes | load_report: yes | load_report_threads: 2
+    + component | label_prefix: | policy: none
+    + component | label_prefix: burner_ | policy: pin | xpos: 2
+    + component | label: cpu_burner | policy: none
+      + thread | name: burn_0x0 | policy: pin | xpos: 3
+      + thread | name: ep       | policy: pin | xpos: 9
+  + route
+    + service Timer  | + child timer
+    + service Report | + child report_rom
+    + service TRACE  | + parent | label:
+    + any-service    | + parent
+
++ start cpu_burner | priority: -11 | caps: 120 | ram: 3M
+  + affinity | xpos: 0 | ypos: 0 | width: 2 | height: 1
+  + config | percent: 100
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+
++ start burner_pinned | priority: -11 | caps: 120 | ram: 3M
+  + binary cpu_burner
+  + affinity | xpos: 0 | ypos: 0 | width: 1 | height: 1
+  + config | percent: 100
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+-
+}
+
+build_boot_image [build_artifacts]
+
+append qemu_args " -nographic -smp 4,cores=4"
+
+set report_line "report 'cpu_placer -> cpu_load'"
+
+run_genode_until $report_line 90
+for {set i 0} {$i < 6} {incr i} {
+	run_genode_until $report_line 10 [output_spawn_id] }
+
+proc fail { what } {
+	puts "Error: $what"
+	exit 1
+}
+
+#
+# CPUs of a thread per period, from the verbose lines
+#
+proc cpus { label name } {
+	global output
+	set result {}
+	foreach {all cpu group} [regexp -all -inline \
+		"thread $label $name cpu=(\[0-9\]+) group=(\[a-z\]+)" $output] {
+		if {$group != "default"} { fail "$label $name in group $group" }
+		lappend result $cpu
+	}
+	if {[llength $result] == 0} { fail "no line of $label $name" }
+	return $result
+}
+
+set pinned [cpus cpu_burner burn_0x0]
+set prefix [cpus burner_pinned burn_0x0]
+puts "cpu_burner burn_0x0:    $pinned"
+puts "burner_pinned burn_0x0: $prefix"
+
+if {[lindex $pinned end] != 3} { fail "burn_0x0 not pinned to CPU 3" }
+if {[lindex $prefix end] != 2} { fail "burner_pinned not pinned to CPU 2" }
+
+set first [lsearch $prefix 2]
+foreach cpu [lrange $prefix $first end] {
+	if {$cpu != 2} { fail "burner_pinned left CPU 2" } }
+
+if {![regexp {pin of cpu_burner ep to CPU 9 refused: only 4 CPUs} $output]} {
+	fail "pin of ep to CPU 9 not refused" }
+
+if {![regexp {move cpu_burner burn_0x0 from CPU [0-2] to 3} $output]} {
+	fail "no move of burn_0x0 logged" }
+
+#
+# The last complete report lists burn_0x0 on CPU 3
+#
+set last   [string last $report_line $output]
+set before [string last $report_line $output [expr $last - 1]]
+set report [string range $output $before $last]
+set cpu3   [string first "cpu | xpos: 3" $report]
+if {$cpu3 < 0} { fail "no CPU 3 in the load report" }
+if {[string first "label: init -> cpu_burner | name: burn_0x0" [string range $report $cpu3 end]] < 0} {
+	fail "load report does not list burn_0x0 on CPU 3" }
+
+puts "Test succeeded"

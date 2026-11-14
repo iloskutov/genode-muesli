@@ -1,0 +1,125 @@
+#
+# cpu_placer on the Google Pixel 7 with synthetic loads
+#
+# The platform driver sets the clocks of the three CPU clusters ('cpufreq')
+# and reports their temperatures; cpu_placer places the threads of the
+# loads and sets the clocks, and logs the load of every CPU each second.
+# Timeline:
+#
+#    0- 40 s  idle: what the sampling costs (cpu_placer, core's entrypoint)
+#   40-100 s  'phases': one thread busy 3 s, idle 3 s, starting on CPU 0
+#  100 s-     'burn_1', 'burn_2': two threads busy all the time, starting
+#             on CPU 0; 'phases' goes on
+#
+# Expected: in the idle part, the CPUs are nearly idle at their lowest
+# clocks; 'phases' moves up when busy (with the clock of the target raised)
+# and back down when idle; the burners spread over mid and big, which run
+# at their highest clocks until the temperature caps them.
+#
+# Environment: CPU_PLACER_PERIOD_MS (sampling period, default 20; placement
+# every 100 ms). The log: repos/muesli/tool/cpu_load_summary
+# --period-s 1 on 'serial.01.genode.log' of the run.
+#
+#   repos/pixel/tool/device_test cpu_placer_pixel 200
+#
+
+assert {[have_board google_pixel7]}
+
+proc env_or { name default } {
+	if {[info exists ::env($name)]} { return $::env($name) }
+	return $default }
+
+set period_ms  [env_or CPU_PLACER_PERIOD_MS 20]
+set placements [expr {max(1, 100/$period_ms)}]
+
+build {
+	core init lib/ld timer
+	driver/platform/gs201
+	server/report_rom
+	app/cpu_placer
+	test/cpu_phases
+}
+
+create_boot_directory
+
+proc load_node { name busy_ms idle_ms delay_ms } {
+	return [string cat {
++ start } $name { | priority: -1 | caps: 100 | ram: 2M
+  + binary test-cpu_phases
+  + affinity | xpos: 0 | ypos: 0 | width: 1 | height: 1
+  + config | busy_ms: } $busy_ms { | idle_ms: } $idle_ms { | delay_ms: } $delay_ms {
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+}] }
+
+install_config [string cat {
+config | prio_levels: 4
++ parent-provides
+  + service ROM
+  + service IRQ
+  + service IO_MEM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+  + service TRACE
+
++ affinity-space | width: 8 | height: 1
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start report_rom | ram: 2M
+  + provides
+    + service Report
+    + service ROM
+  + config
+    + policy | label: cpu_placer -> cpufreq       | report: platform -> cpufreq
+    + policy | label: platform -> cpufreq_request | report: cpu_placer -> cpufreq_request
+  + route | + any-service | + parent
+
++ start platform | caps: 150 | ram: 2M | managing_system: yes
+  + binary gs201_platform
+  + provides
+    + service Platform
+    + service Dma
+  + config | cpufreq: yes
+  + route
+    + service ROM    | label: cpufreq_request | + child report_rom
+    + service Report | + child report_rom
+    + service Timer  | + child timer
+    + any-service    | + parent
+
++ start cpu_placer | caps: 200 | ram: 4M
+  + config | period_ms: } $period_ms { | placement_periods: } $placements { | cpufreq: yes | load_log_ms: 1000 | log_moves: yes
+    + class | name: little | cpus: 0-3 | capacity: 367  | max_khz: 1803000
+    + class | name: mid    | cpus: 4-5 | capacity: 846  | max_khz: 2348000
+    + class | name: big    | cpus: 6-7 | capacity: 1024 | max_khz: 2850000
+    + cluster | id: 2 | floor_khz: 300000 | ceiling_khz: 1803000
+    + cluster | id: 3 | floor_khz: 400000 | ceiling_khz: 2348000 | blind_ceiling_khz: 1999000
+    + cluster | id: 4 | floor_khz: 500000 | ceiling_khz: 2850000 | blind_ceiling_khz: 2048000
+    + component | label_prefix: | policy: none
+    + component | label: phases | policy: performance
+    + component | label: burn_1 | policy: performance
+    + component | label: burn_2 | policy: performance
+  + route
+    + service TRACE  | + parent | label:
+    + service ROM    | label: cpufreq | + child report_rom
+    + service Report | + child report_rom
+    + service Timer  | + child timer
+    + any-service    | + parent
+} [load_node phases 3000 3000 40000] \
+  [load_node burn_1 1000 0 100000] \
+  [load_node burn_2 1000 0 100000] {-
+}]
+
+copy_file [file join [repository_contains board/google_pixel7/devices] \
+                     board google_pixel7 devices] [run_dir]/genode/devices
+
+build_boot_image [build_artifacts]
+
+run_genode_until forever

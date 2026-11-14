@@ -1,0 +1,116 @@
+The CPU placer moves threads between the CPUs of a system with core
+classes of different capacity, e.g. little, mid and big cores, and sets
+the clocks of the CPU clusters. base-hw keeps a thread on its CPU until
+someone moves it; the placer does that, through its TRACE session. No
+session of another component goes through the placer, so init's
+priorities and the kernel's scheduling groups stay as they are.
+
+Placement and clocks are one controller, so that a thread that moves to
+an idle cluster finds it at a clock that serves it (a big core at its
+lowest clock is slower than a little one at its highest), and a thermal
+cap makes the capped class smaller for the placement.
+
+Every period ('period_ms', 20 ms) the placer takes the busy share of each
+CPU from the kernel's idle records ('Trace::Cpu_stats', handed out to a
+TRACE session with global reach only): reading them costs no call and
+wakes no CPU. Without them (other kernels), it reads the execution time of
+every thread each period instead. From the busy share of the busiest CPU
+of each cluster it decides the cluster's clock (governor.h):
+the clock at which that share would be 'margin_percent' of the cluster,
+the ceiling at once when the share reaches 'jump_percent', a lower clock
+only after 'down_hold_ms', and a thermal cap that steps down at
+'throttle_c', up at 'restore_c', and to the floor at 'critical_c'. The
+clocks go to the frequency driver as report 'cpufreq_request'.
+
+Every 'placement_periods' periods (5) it reads the execution time of
+every thread, after waking one thread of its own per CPU (so that busy and
+idle CPUs account their time up to now), and computes per thread
+
+- the busy share: what it used of its CPU's period, and
+- the clock-independent load: busy share x current clock / maximum clock
+  of the class x capacity of the class, as an estimate that rises at once
+  and decays by a quarter of the difference per period, but not after a
+  period on a saturated CPU (the thread waited, its load is a lower bound).
+
+The threads of the policy "performance" move up to a bigger class when they
+saturate their CPU or exceed 'up_percent' of its capacity, spread from an
+overloaded CPU, move down when they fit a smaller class by 'down_percent'
+(never from a saturated CPU), and balance within a class. A moved thread
+stays 'hold_periods' placements. The capacity of a class is the one at
+its highest clock allowed now: a thermal cap makes the class smaller. The
+cluster a thread moves to is raised in the same period to the clock at
+which the thread's load is 'margin_percent' of the CPU.
+The decisions are a pure function, 'performance.h', with a unit test
+(run/cpu_placer_policy) and a host simulation with noise (test/).
+
+Configuration
+~~~~~~~~~~~~~
+
+! + config | period_ms: 20 | placement_periods: 5 | cpufreq: yes | load_report: yes
+!   + class | name: little | cpus: 0-3 | capacity: 367  | max_khz: 1803000
+!   + class | name: mid    | cpus: 4-5 | capacity: 846  | max_khz: 2348000
+!   + class | name: big    | cpus: 6-7 | capacity: 1024 | max_khz: 2850000
+!   + cluster | id: 2 | floor_khz: 300000 | ceiling_khz: 1803000
+!   + cluster | id: 3 | floor_khz: 400000 | ceiling_khz: 2348000
+!   + cluster | id: 4 | floor_khz: 500000 | ceiling_khz: 2850000
+!   + group | name: background | classes: little
+!   + component | label_prefix: | policy: performance
+!   + component | label: pixel_modem | policy: pin | xpos: 1
+!     + thread | name: ep | policy: none
+
+:'class': CPUs 'cpus' ("<first>-<last>" or one CPU) with their 'capacity'
+  at the maximum clock 'max_khz'. Without classes, all CPUs form one class
+  of capacity 1024.
+
+:'group': the classes a kernel scheduling group may use: "driver",
+  "multimedia", "default", "background" (the names of Sculpt's
+  priorities). Without a node, a group may use all classes.
+
+:'component': selects threads by their session label, relative to the
+  parent of the placer: 'label' matches exactly, 'label_prefix' the start;
+  the last matching node wins. 'policy' is "none" (stay), "pin" (to CPU
+  'xpos'), or "performance". A 'thread' sub node with a 'name' overrides
+  'policy' and 'xpos' for that thread. Threads that no node selects, the
+  placer's own threads, and those of core and the kernel stay.
+
+:'cpufreq': take the clusters (id, clock, limits, steps, temperature) and
+  each CPU's clock and cluster from the ROM 'cpufreq' of the frequency
+  driver. Without it, the clock factor is 1 and no clock is set.
+
+:'cluster': set the clock of the cluster 'id' within 'floor_khz' and
+  'ceiling_khz' (default: the driver's limits). 'blind_ceiling_khz' is the
+  ceiling while the driver reports no temperature. Clusters without a node
+  keep their clock.
+
+:'load_report': report 'cpu_load' each placement: per CPU ('cpu' node with
+  'xpos') the busy share 'load' in permille, 'khz' and 'temp_c' copied
+  from 'cpufreq', and the 'load_report_threads' busiest threads ('label',
+  'name', 'load').
+
+:'log_moves': log each move with the thread's busy share and load
+  (default: as 'verbose', which also logs every thread of a policy other
+  than "none" at each placement).
+
+:'load_log_ms': log a line at most this often (0: never) with the moves
+  since the last line and per CPU its busy share, clock, temperature, and
+  busiest thread of the last placement window, e.g.
+  "cpu load | moves 2 | requests 5 | 0: 12.5% 574 MHz 41 C init -> timer ep
+  3% | ..." (requests: clock requests sent).
+
+Further attributes of 'config': 'verbose', 'up_percent' (80),
+'down_percent' (30), 'saturated_percent' (95), 'hold_periods' (1),
+'max_moves' (2), 'up_margin_percent' (10), 'saturated_margin_percent' (5),
+'margin_percent' (125), 'down_hold_ms' (50), 'jump_percent' (95, 0: no
+jump), 'throttle_c' (85), 'restore_c' (75), 'critical_c' (100),
+'thermal_step_ms' (250).
+
+Routes: the ROM 'cpufreq' from the driver's report, the report
+'cpufreq_request' to the driver's ROM of that name.
+
+The TRACE session needs an empty label to see all threads:
+
+! + route
+!   + service TRACE | + parent | label:
+
+Known limit: with measurement noise, a slow trickle of moves between
+classes remains in about 1 % of random thread sets (test/test_noise.cc).

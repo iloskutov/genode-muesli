@@ -1,0 +1,761 @@
+/*
+ * \brief  Places threads on the CPUs of a system with core classes and
+ *         sets the clocks of the CPU clusters
+ * \author Ivan Loskutov
+ * \date   2026-11-14
+ *
+ * Each period ('period_ms'), the placer reads the execution time of every
+ * thread through its TRACE session. From the busy share of each CPU it
+ * sets the clock of each cluster named in the config (governor.h): the
+ * margin, the jump to the ceiling when nearly full, the hold before a lower
+ * clock, and the thermal cap from the temperature in the driver's
+ * 'cpufreq' report. It requests the clocks as report 'cpufreq_request'.
+ *
+ * Every 'placement_periods' periods, it computes the clock-independent load
+ * of each thread from the capacity and the clock of its CPU (classes.h),
+ * decides the moves of the threads of the policy "performance"
+ * (performance.h), pins the threads of the policy "pin", and moves them
+ * through the TRACE session. A class's capacity is the one at its thermal
+ * cap, and the cluster a thread moves to is raised in the same period to
+ * the clock the thread needs there. No session of another component goes
+ * through the placer. Optionally it reports the load of each CPU and its
+ * busiest threads per placement ('cpu_load').
+ */
+
+/*
+ * SPDX-License-Identifier: MIT
+ */
+
+#include <base/attached_dataspace.h>
+#include <base/attached_rom_dataspace.h>
+#include <base/component.h>
+#include <base/heap.h>
+#include <base/semaphore.h>
+#include <base/thread.h>
+#include <os/reporter.h>
+#include <timer_session/connection.h>
+#include <trace_session/cpu_stats.h>
+
+#include "governor.h"
+#include "performance.h"
+#include "threads.h"
+
+namespace Cpu_placer {
+	struct Sampler;
+	struct Idle_view;
+	struct Main;
+}
+
+
+/**
+ * Busy share of each CPU from the kernel's idle records
+ *
+ * Reading the records costs no call and wakes no CPU. Without them (other
+ * kernels, other architectures), the busy shares come from the TRACE
+ * samples.
+ */
+struct Cpu_placer::Idle_view
+{
+	enum { MAX_CPUS = Trace::Cpu_stats::MAX_CPUS };
+
+	Constructible<Attached_dataspace> _ds { };
+
+	uint64_t _last_now { 0 };
+	uint64_t _last_idle[MAX_CPUS] { };
+	unsigned _busy[MAX_CPUS] { };
+	unsigned _generation { ~0U };
+
+	static uint64_t _counter()
+	{
+#ifdef __aarch64__
+		uint64_t v;
+		asm volatile ("isb; mrs %0, cntpct_el0" : "=r" (v));
+		return v;
+#else
+		return 0;
+#endif
+	}
+
+	bool valid() const { return _ds.constructed(); }
+
+	/**
+	 * Attach the records of the TRACE session of 'times' (again after a
+	 * new session)
+	 */
+	void update_session(Env &env, Cpu_times &times)
+	{
+		if (_generation == times.generation())
+			return;
+		_generation = times.generation();
+
+		_ds.destruct();
+		_last_now = 0;
+
+		if (!_counter())
+			return;
+
+		Dataspace_capability const cap = times.cpu_stats();
+		if (cap.valid())
+			_ds.construct(env.rm(), cap);
+	}
+
+	/**
+	 * Busy shares since the previous call
+	 */
+	void sample(unsigned const num_cpus)
+	{
+		if (!valid())
+			return;
+
+		Trace::Cpu_stats const &stats = *_ds->local_addr<Trace::Cpu_stats const>();
+
+		uint64_t const now = _counter();
+		uint64_t const elapsed = now - _last_now;
+
+		for (unsigned cpu = 0; cpu < num_cpus && cpu < MAX_CPUS; cpu++) {
+			uint64_t idle = 0;
+			if (!stats.idle_ticks(cpu, now, idle))
+				continue;
+
+			if (_last_now && elapsed && idle >= _last_idle[cpu]) {
+				uint64_t const idle_delta = min(idle - _last_idle[cpu], elapsed);
+				_busy[cpu] = unsigned(1000 - idle_delta*1000/elapsed);
+			}
+			_last_idle[cpu] = idle;
+		}
+		_last_now = now;
+	}
+
+	unsigned busy_permille(unsigned cpu) const {
+		return cpu < MAX_CPUS ? _busy[cpu] : 0; }
+};
+
+
+/**
+ * Thread woken on its CPU right before each sample
+ *
+ * base-hw adds the time a thread ran to its execution time when the
+ * scheduler of the CPU updates, not when the time is read. Running the
+ * sampler makes each CPU account up to now, so a thread that keeps a CPU
+ * busy, or an idle CPU, shows its time of the period.
+ */
+struct Cpu_placer::Sampler : Thread
+{
+	Blockade   _wakeup { };
+	Semaphore &_done;
+
+	static Name name(unsigned cpu) { return Name("cpu_placer_", cpu); }
+
+	Sampler(Env &env, Affinity::Location location, unsigned cpu, Semaphore &done)
+	:
+		Thread(env, name(cpu), Stack_size { 8*1024 }, location), _done(done)
+	{ }
+
+	void entry() override
+	{
+		for (;;) {
+			_wakeup.block();
+			_done.up();
+		}
+	}
+
+	void wakeup() { _wakeup.wakeup(); }
+};
+
+
+struct Cpu_placer::Main
+{
+	enum { MAX_SAMPLERS = Cpu_times::MAX_CPUS, MAX_THREADS = 1024 };
+
+	Env &_env;
+
+	Heap _heap { _env.ram(), _env.rm() };
+
+	Attached_rom_dataspace _config { _env, "config" };
+
+	Timer::Connection _timer { _env };
+
+	Cpu_times _times   { _env, _heap };
+	Idle_view _idle    { };
+	Threads   _threads { _heap };
+	Classes   _classes { };
+
+	Constructible<Attached_rom_dataspace> _cpufreq       { };
+	Constructible<Expanding_reporter>     _load_reporter { };
+
+	Semaphore             _sampled { };
+	Constructible<Sampler> _samplers[MAX_SAMPLERS] { };
+	unsigned               _num_samplers { 0 };
+
+	unsigned _period_ms         { 20 };
+	unsigned _placement_periods { 5 };
+	unsigned _tick              { 0 };
+	unsigned _load_threads      { 3 };
+	bool     _verbose           { false };
+	bool     _log_moves         { false };
+	unsigned _load_log_ms       { 0 };
+	uint64_t _load_logged_ms    { 0 };
+	unsigned _moves             { 0 };  /* since the last load log */
+	unsigned _requests          { 0 };  /* clock requests since then */
+
+	/*
+	 * Clocks of the clusters of the 'cpufreq' report, by its order; a
+	 * cluster is governed if the config has a 'cluster' node of its id
+	 */
+	struct Cluster_state
+	{
+		unsigned               id        { ~0U };
+		bool                   present   { false };
+		bool                   governed  { false };
+		Cpufreq::Cluster       info      { };   /* as last reported */
+		bool                   temp_known { false };
+		unsigned               temp_c    { 0 };
+		uint64_t               cpus      { 0 };   /* bit per CPU */
+		Cpufreq::Limits        limits    { };
+		unsigned               blind_khz { 0 };
+		Cpufreq::Hold          hold      { };
+		Cpufreq::Thermal_state thermal   { };
+		unsigned               requested { 0 };
+		unsigned               sent      { 0 };   /* last request reported */
+		unsigned               move_floor_khz { 0 };  /* this period */
+	};
+
+	Cluster_state           _clusters[Cpufreq::MAX_CLUSTERS] { };
+	Cpufreq::Tuning         _tuning         { };
+	Cpufreq::Thermal_tuning _thermal_tuning { };
+
+	Constructible<Expanding_reporter> _request_reporter { };
+
+	/* index of the cluster of each CPU, MAX_CLUSTERS if none */
+	unsigned _cluster_index(unsigned cpu) const
+	{
+		for (unsigned i = 0; i < Cpufreq::MAX_CLUSTERS; i++)
+			if (_clusters[i].present && cpu < 64 && (_clusters[i].cpus & (1ULL << cpu)))
+				return i;
+		return Cpufreq::MAX_CLUSTERS;
+	}
+
+	/*
+	 * The driver's report is parsed when it changed, not every period
+	 */
+	bool _cpufreq_changed { true };
+
+	void _handle_cpufreq() { _cpufreq_changed = true; }
+
+	Signal_handler<Main> _cpufreq_handler { _env.ep(), *this, &Main::_handle_cpufreq };
+
+	void _parse_cpufreq();
+
+	void _govern_clocks();
+	void _log_load();
+	void _raise_for_move(unsigned cpu, unsigned load);
+
+	Performance::Params   _params   { };
+	Performance::Platform _platform { };
+	Performance::Thread   _perf    [MAX_THREADS] { };
+	Threads::Entry       *_entries [MAX_THREADS] { };
+	bool                  _too_many { false };  /* reported once */
+
+	Signal_handler<Main> _config_handler { _env.ep(), *this, &Main::_handle_config };
+	Signal_handler<Main> _period_handler { _env.ep(), *this, &Main::_handle_period };
+
+	void _handle_config();
+	void _handle_period();
+	void _find_own_label();
+	void _plan();
+	bool _move(Threads::Entry &, unsigned cpu);
+
+	Main(Main const &) = delete;
+	Main &operator = (Main const &) = delete;
+
+	Main(Env &env) : _env(env)
+	{
+		Affinity::Space const space = _env.cpu().affinity_space();
+		_num_samplers = min(space.width(), unsigned(MAX_SAMPLERS));
+
+		for (unsigned i = 0; i < _num_samplers; i++) {
+			_samplers[i].construct(_env, Affinity::Location(i, 0), i, _sampled);
+			_samplers[i]->start();
+		}
+
+		/* the first sample gives the number of CPUs, the config needs it */
+		_times.sample(true);
+		_idle.update_session(_env, _times);
+
+		if (_idle.valid())
+			log("busy shares of the CPUs from the kernel's idle records");
+
+		if (_num_samplers < _times.num_cpus())
+			warning("affinity space of ", _num_samplers, " CPUs, ",
+			        _times.num_cpus(), " CPUs exist: the times of the others "
+			        "may be outdated");
+
+		_config.sigh(_config_handler);
+		_timer.sigh(_period_handler);
+		_handle_config();
+	}
+};
+
+
+void Cpu_placer::Main::_handle_config()
+{
+	_config.update();
+	Node const config = _config.node();
+
+	_period_ms         = max(config.attribute_value("period_ms", 20U), 5U);
+	_placement_periods = max(config.attribute_value("placement_periods", 5U), 1U);
+	_verbose           = config.attribute_value("verbose", false);
+	_log_moves         = config.attribute_value("log_moves", _verbose);
+	_load_threads      = config.attribute_value("load_report_threads", 3U);
+	_load_log_ms       = config.attribute_value("load_log_ms", 0U);
+
+	_cpufreq.conditional(config.attribute_value("cpufreq", false), _env, "cpufreq");
+	if (_cpufreq.constructed())
+		_cpufreq->sigh(_cpufreq_handler);
+	_cpufreq_changed = true;
+
+	Cpufreq::Tuning const tuning_defaults { };
+	_tuning = {
+		.margin_percent = config.attribute_value("margin_percent", tuning_defaults.margin_percent),
+		.down_hold_ms   = config.attribute_value("down_hold_ms",   tuning_defaults.down_hold_ms),
+		.jump_percent   = config.attribute_value("jump_percent",   tuning_defaults.jump_percent) };
+
+	Cpufreq::Thermal_tuning const thermal_defaults { };
+	_thermal_tuning = {
+		.throttle_c = config.attribute_value("throttle_c",      thermal_defaults.throttle_c),
+		.restore_c  = config.attribute_value("restore_c",       thermal_defaults.restore_c),
+		.critical_c = config.attribute_value("critical_c",      thermal_defaults.critical_c),
+		.step_ms    = config.attribute_value("thermal_step_ms", thermal_defaults.step_ms) };
+
+	bool govern = false;
+	config.for_each_sub_node("cluster", [&] (Node const &) { govern = true; });
+
+	if (govern && !_cpufreq.constructed())
+		warning("'cluster' nodes need cpufreq=\"yes\", clocks not set");
+
+	_request_reporter.conditional(govern && _cpufreq.constructed(),
+	                              _env, "cpufreq_request", "cpufreq_request");
+
+	/* the clusters are taken from the report anew */
+	for (Cluster_state &c : _clusters)
+		c = Cluster_state { };
+
+	_load_reporter.conditional(config.attribute_value("load_report", false),
+	                           _env, "cpu_load", "cpu_load");
+
+	Performance::Params const d { };
+	_params = {
+		.up_percent        = config.attribute_value("up_percent",        d.up_percent),
+		.down_percent      = config.attribute_value("down_percent",      d.down_percent),
+		.saturated_percent = config.attribute_value("saturated_percent", d.saturated_percent),
+		.hold_periods      = config.attribute_value("hold_periods",      d.hold_periods),
+		.max_moves         = config.attribute_value("max_moves",         d.max_moves),
+		.up_margin         = config.attribute_value("up_margin_percent", d.up_margin),
+		.saturated_margin  = config.attribute_value("saturated_margin_percent",
+		                                            d.saturated_margin) };
+
+	_classes.apply(config, _times.num_cpus());
+
+	if (_cpufreq.constructed())
+		for (unsigned i = 0; i < _classes.count(); i++)
+			if (!_classes.max_khz(i))
+				warning("class '", _classes.name(i), "' without max_khz: "
+				        "its load does not follow the clock");
+
+	_threads.config_changed();
+
+	_timer.trigger_periodic(1000*_period_ms);
+}
+
+
+void Cpu_placer::Main::_find_own_label()
+{
+	/* the session label of the placer is the one of its first sampler */
+	Trace::Thread_name const sampler = Sampler::name(0);
+
+	unsigned found = 0;
+	_times.for_each([&] (Cpu_times::Thread_sample const &s) {
+		if (s.name != sampler)
+			return;
+		if (!found) {
+			_threads.own_label(s.label);
+			if (_verbose)
+				log("own label: ", s.label);
+		}
+		found++;
+	});
+
+	if (found > 1)
+		warning("several threads named '", sampler, "', the placer may "
+		        "take another component's threads for its own");
+}
+
+
+bool Cpu_placer::Main::_move(Threads::Entry &e, unsigned const cpu)
+{
+	using Result = Cpu_times::Move_result;
+
+	Result const result = _times.move(e.id, cpu);
+
+	if (result == Result::OK) {
+		if (_log_moves)
+			log("move ", e.label, " ", e.name, " from CPU ", e.cpu, " to ", cpu,
+			    " (busy ", e.busy, ", load ", e.load, ")");
+		e.refused = false;
+		_moves++;
+		return true;
+	}
+
+	if (!e.refused)
+		warning("move of ", e.label, " ", e.name, " to CPU ", cpu, " refused: ",
+		        result == Result::INVALID_LOCATION ? "invalid CPU" : "invalid thread");
+	e.refused = true;
+	return false;
+}
+
+
+void Cpu_placer::Main::_raise_for_move(unsigned const cpu, unsigned const load)
+{
+	/*
+	 * The clock at which the thread's load takes the margin's share of the
+	 * CPU: an idle cluster runs at a low clock, where a big core is slower
+	 * than a little one at its maximum
+	 */
+	unsigned const index = _cluster_index(cpu);
+	unsigned const k     = _classes.class_of(cpu);
+	if (index >= Cpufreq::MAX_CLUSTERS || k >= _classes.count())
+		return;
+
+	Classes::Core_class const &c = _classes.core_class(k);
+	if (!c.max_khz || !c.capacity)
+		return;
+
+	uint64_t const khz = uint64_t(c.max_khz)*load/c.capacity
+	                   * _tuning.margin_percent/100;
+
+	Cluster_state &cluster = _clusters[index];
+	cluster.move_floor_khz = max(cluster.move_floor_khz,
+	                             unsigned(min(khz, uint64_t(c.max_khz))));
+}
+
+
+void Cpu_placer::Main::_plan()
+{
+	using namespace Performance;
+
+	unsigned const num_cpus = min(_times.num_cpus(), unsigned(MAX_CPUS));
+
+	_platform.num_classes = min(_classes.count(), unsigned(MAX_CLASSES));
+	for (unsigned k = 0; k < _platform.num_classes; k++) {
+		Classes::Core_class const &c = _classes.core_class(k);
+		_platform.classes[k] = { .capacity = c.capacity, .first = c.first, .last = c.last,
+		                         .ceiling  = _classes.ceiling_permille(c.first) };
+	}
+
+	for (unsigned cpu = 0; cpu < MAX_CPUS; cpu++) {
+		unsigned const busy = _times.cpu_window_busy_permille(cpu);
+		_platform.cpu_busy[cpu] = busy;
+		_platform.cpu_load[cpu] = _classes.load(cpu, busy);
+		_platform.clock[cpu]    = _classes.clock_permille(cpu);
+	}
+
+	unsigned count = 0;
+
+	_threads.for_each([&] (Threads::Entry &e) {
+
+		if (!e.valid)
+			return;
+
+		if (_verbose && e.policy != Policy::NONE)
+			log("thread ", e.label, " ", e.name, " cpu=", e.cpu,
+			    " group=", group_name(e.group),
+			    " policy=", e.policy == Policy::PIN ? "pin" : "performance",
+			    " busy=", e.busy, " load=", e.load);
+
+		if (e.policy == Policy::PIN) {
+			if (e.pin >= num_cpus) {
+				if (!e.refused)
+					warning("pin of ", e.label, " ", e.name, " to CPU ", e.pin,
+					        " refused: only ", num_cpus, " CPUs");
+				e.refused = true;
+			} else if (e.cpu != e.pin && _move(e, e.pin))
+				_raise_for_move(e.pin, e.load);
+			return;
+		}
+
+		if (e.policy != Policy::PERFORMANCE)
+			return;
+
+		if (count == MAX_THREADS) {
+			if (!_too_many)
+				warning("more than ", unsigned(MAX_THREADS), " threads of the "
+				        "policy 'performance', the others stay");
+			_too_many = true;
+			return;
+		}
+
+		unsigned allowed = 0;
+		for (unsigned k = 0; k < _platform.num_classes; k++)
+			if (_classes.allowed(e.group, k))
+				allowed |= 1u << k;
+
+		_entries[count] = &e;
+		_perf[count] = {
+			.cpu             = e.cpu,
+			.load            = e.load,
+			.busy            = e.busy,
+			.allowed_classes = allowed,
+			.cpu_first       = 0,
+			.cpu_last        = num_cpus - 1,
+			.hold            = e.hold,
+			.moved           = false,
+			.to              = 0 };
+		count++;
+	});
+
+	decide(_params, _platform, _perf, count);
+
+	for (unsigned i = 0; i < count; i++) {
+		Threads::Entry &e = *_entries[i];
+		e.hold = _perf[i].hold;
+		if (_perf[i].moved && _move(e, _perf[i].to))
+			_raise_for_move(_perf[i].to, e.load);
+	}
+}
+
+
+void Cpu_placer::Main::_parse_cpufreq()
+{
+	_cpufreq->update();
+
+	Node const cpufreq = _cpufreq->node();
+	Node const config  = _config.node();
+
+	_classes.update_clocks(cpufreq);
+
+	for (Cluster_state &state : _clusters) {
+		state.present = false;
+		state.cpus    = 0;
+	}
+
+	unsigned index = 0;
+	cpufreq.for_each_sub_node("cluster", [&] (Node const &node) {
+
+		if (index >= Cpufreq::MAX_CLUSTERS)
+			return;
+
+		Cluster_state &state = _clusters[index++];
+
+		Cpufreq::Cluster cluster { };
+		cluster.id      = node.attribute_value("id",      0U);
+		cluster.khz     = node.attribute_value("khz",     0U);
+		cluster.min_khz = node.attribute_value("min_khz", 0U);
+		cluster.max_khz = node.attribute_value("max_khz", 0U);
+		node.for_each_sub_node("step", [&] (Node const &step) {
+			cluster.steps.add(step.attribute_value("khz", 0U)); });
+
+		/* the config of the cluster, once per config */
+		if (state.id != cluster.id) {
+			state.id = cluster.id;
+			config.for_each_sub_node("cluster", [&] (Node const &c) {
+				if (c.attribute_value("id", ~0U) != cluster.id)
+					return;
+				state.governed           = true;
+				state.limits.floor_khz   = c.attribute_value("floor_khz",   0U);
+				state.limits.ceiling_khz = c.attribute_value("ceiling_khz", 0U);
+				state.blind_khz          = c.attribute_value("blind_ceiling_khz", 0U);
+			});
+		}
+
+		state.info       = cluster;
+		state.present    = true;
+		state.temp_known = node.has_attribute("temp_c");
+		state.temp_c     = node.attribute_value("temp_c", 0U);
+	});
+
+	cpufreq.for_each_sub_node("cpu", [&] (Node const &cpu) {
+		unsigned const id   = cpu.attribute_value("cluster", ~0U);
+		unsigned const xpos = cpu.attribute_value("xpos", ~0U);
+		for (Cluster_state &state : _clusters)
+			if (state.present && state.id == id && xpos < 64)
+				state.cpus |= 1ULL << xpos;
+	});
+}
+
+
+void Cpu_placer::Main::_govern_clocks()
+{
+	if (!_cpufreq.constructed() || !_request_reporter.constructed())
+		return;
+
+	uint64_t const now_ms = _timer.elapsed_ms();
+
+	bool changed = false;
+
+	for (Cluster_state &state : _clusters) {
+
+		unsigned const move_floor = state.move_floor_khz;
+		state.move_floor_khz = 0;
+
+		if (!state.present || !state.governed)
+			continue;
+
+		Cpufreq::Cluster const &cluster = state.info;
+
+		Cpufreq::Limits limits = state.limits;
+		if (!limits.ceiling_khz)
+			limits.ceiling_khz = cluster.max_khz;
+
+		/* the temperature lowers the ceiling, its absence too */
+		unsigned const thermal_khz = Cpufreq::thermal_ceiling(
+			state.thermal, cluster.steps, limits.floor_khz, limits.ceiling_khz,
+			state.blind_khz, state.temp_known, state.temp_c, _thermal_tuning, now_ms);
+
+		if (thermal_khz)
+			limits.ceiling_khz = thermal_khz;
+
+		/* load of the cluster's busiest CPU in the last period */
+		unsigned load = 0;
+		for (unsigned cpu = 0; cpu < 64; cpu++) {
+			if (!(state.cpus & (1ULL << cpu)))
+				continue;
+			load = max(load, _idle.valid() ? _idle.busy_permille(cpu)
+			                               : _times.cpu_busy_permille(cpu));
+
+			/* the cap makes the class smaller for the placement */
+			_classes.ceiling_khz(cpu, limits.ceiling_khz);
+		}
+
+		/* a thread just moved here needs its clock now */
+		if (move_floor > limits.floor_khz)
+			limits.floor_khz = min(move_floor, limits.ceiling_khz);
+
+		Cpufreq::Decision const d =
+			Cpufreq::decide(state.hold, cluster, load, limits, _tuning, now_ms);
+
+		if (d.request)
+			state.requested = d.khz;
+
+		/*
+		 * Request only what differs from the last request: the driver may
+		 * keep another rate, e.g. cluster 2 for what the others require
+		 */
+		if (state.requested && state.requested != state.sent)
+			changed = true;
+	}
+
+	if (!changed)
+		return;
+
+	_requests++;
+	_request_reporter->generate([&] (Generator &g) {
+		for (Cluster_state &state : _clusters)
+			if (state.present && state.governed && state.requested) {
+				state.sent = state.requested;
+				g.node("cluster", [&] {
+					g.attribute("id",  state.id);
+					g.attribute("khz", state.requested); });
+			} });
+}
+
+
+void Cpu_placer::Main::_log_load()
+{
+	uint64_t const now_ms = _timer.elapsed_ms();
+	if (!_load_log_ms || now_ms - _load_logged_ms < _load_log_ms)
+		return;
+	_load_logged_ms = now_ms;
+
+	struct Line
+	{
+		Cpu_times const &times;
+		Node      const &cpufreq;
+		unsigned  const  moves;
+		unsigned  const  requests;
+
+		void print(Output &out) const
+		{
+			Genode::print(out, "cpu load | moves ", moves, " | requests ", requests);
+
+			for (unsigned cpu = 0; cpu < times.num_cpus(); cpu++) {
+
+				unsigned const busy = times.cpu_window_busy_permille(cpu);
+				Genode::print(out, " | ", cpu, ": ", busy/10, ".", busy%10, "%");
+
+				cpufreq.for_each_sub_node("cpu", [&] (Node const &node) {
+					if (node.attribute_value("xpos", ~0U) != cpu)
+						return;
+					if (node.has_attribute("khz"))
+						Genode::print(out, " ", node.attribute_value("khz", 0U)/1000, " MHz");
+					if (node.has_attribute("temp_c"))
+						Genode::print(out, " ", node.attribute_value("temp_c", 0U), " C");
+				});
+
+				if (Cpu_times::Thread_sample const *s = times.busiest(cpu))
+					Genode::print(out, " ", s->label, " ", s->name, " ",
+					              times.busy_permille(*s)/10, "%");
+			}
+		}
+	};
+
+	log(Line { _times, _cpufreq.constructed() ? _cpufreq->node() : Node(), _moves, _requests });
+	_moves = 0;
+	_requests = 0;
+}
+
+
+void Cpu_placer::Main::_handle_period()
+{
+	bool const placement = (++_tick % _placement_periods) == 0;
+
+	/*
+	 * The threads' times through TRACE for each placement, for every
+	 * period only without the kernel's idle records
+	 */
+	if (placement || !_idle.valid()) {
+
+		/* let every CPU account its time up to now */
+		for (unsigned i = 0; i < _num_samplers; i++)
+			_samplers[i]->wakeup();
+		for (unsigned i = 0; i < _num_samplers; i++)
+			_sampled.down();
+
+		if (!_times.sample(placement))
+			return;
+
+		_idle.update_session(_env, _times);
+	}
+
+	_idle.sample(_times.num_cpus());
+
+	if (!_threads.own_label_known())
+		_find_own_label();
+
+	if (_cpufreq.constructed() && _cpufreq_changed) {
+		_cpufreq_changed = false;
+		_parse_cpufreq();
+	}
+
+	if (placement) {
+		_threads.update(_times, _config.node(), _classes, _params.saturated_percent*10);
+		_plan();
+	}
+
+	_govern_clocks();
+
+	if (placement)
+		_log_load();
+
+	if (placement && _load_reporter.constructed())
+		_load_reporter->generate([&] (Generator &g) {
+			g.attribute("period_ms", _period_ms*_placement_periods);
+			_times.load_report(g, _load_threads,
+			                   _cpufreq.constructed() ? _cpufreq->node() : Node());
+		});
+}
+
+
+void Component::construct(Genode::Env &env)
+{
+	static Cpu_placer::Main main(env);
+}

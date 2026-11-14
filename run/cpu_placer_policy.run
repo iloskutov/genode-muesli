@@ -1,0 +1,37 @@
+#
+# Unit test of the decisions of cpu_placer's policy "performance" and of
+# the clock-independent load of its classes
+#
+
+build { core init lib/ld test/cpu_placer_policy }
+
+create_boot_directory
+
+install_config {
+config
++ parent-provides
+  + service LOG
+  + service PD
+  + service CPU
+  + service ROM
+
++ default-route | + any-service | + parent
+
++ default | caps: 100 | ram: 1M
+
++ start test-cpu_placer_policy
+-
+}
+
+build_boot_image [build_artifacts]
+
+append qemu_args " -nographic"
+
+run_genode_until {--- cpu_placer_policy: [^\n]* ---} 30
+
+if {![regexp {all tests passed} $output]} {
+	puts "Error: cpu_placer_policy test failed"
+	exit 1
+}
+
+puts "Test succeeded"

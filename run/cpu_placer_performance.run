@@ -1,0 +1,128 @@
+#
+# cpu_placer: policy "performance" over two core classes (Qemu, 4 CPUs)
+#
+# Classes from the config: little 0-1 (capacity 400 at 1 GHz), big 2-3
+# (capacity 1024 at 2 GHz). A static 'cpufreq' ROM says the little CPUs
+# run at 500 MHz, the big ones at 2 GHz. 'cpu_phases' keeps its thread
+# 'phases' busy for 6 s, then idle for 8 s, and so on, starting on CPU 0. Expected: the busy thread, saturated on a little CPU at half
+# clock (clock-independent load about 200), reaches a big CPU within 2
+# periods after it got busy, and an idle thread returns to a little CPU
+# once its load estimate decayed; it never moves within the big class.
+#
+
+build {
+	core init timer lib/ld
+	app/cpu_placer test/cpu_phases
+}
+
+assert {[have_include power_on/qemu]}
+assert {[have_spec hw]} "the scheduling groups are known on base-hw only"
+
+create_boot_directory
+
+install_config {
+config | prio_levels: 16
++ affinity-space | width: 4 | height: 1
+
++ parent-provides
+  + service LOG
+  + service CPU
+  + service ROM
+  + service PD
+  + service TRACE
+
++ default-route
+  + service LOG | + parent
+  + service PD  | + parent
+  + service ROM | + parent
+  + service CPU | + parent
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start cpu_placer | caps: 150 | ram: 3M
+  + config | period_ms: 100 | verbose: yes | cpufreq: yes
+    + class | name: little | cpus: 0-1 | capacity: 400  | max_khz: 1000000
+    + class | name: big    | cpus: 2-3 | capacity: 1024 | max_khz: 2000000
+    + component | label: cpu_phases | policy: none
+      + thread | name: phases | policy: performance
+  + route
+    + service Timer  | + child timer
+    + service TRACE  | + parent | label:
+    + any-service    | + parent
+
++ start cpu_phases | priority: -11 | caps: 120 | ram: 2M
+  + binary test-cpu_phases
+  + affinity | xpos: 0 | ypos: 0 | width: 1 | height: 1
+  + config | busy_ms: 6000 | idle_ms: 8000
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+-
+}
+
+set fd [open [run_dir]/genode/cpufreq w]
+puts $fd {cpufreq
++ cpu | xpos: 0 | khz: 500000
++ cpu | xpos: 1 | khz: 500000
++ cpu | xpos: 2 | khz: 2000000
++ cpu | xpos: 3 | khz: 2000000
+-}
+close $fd
+
+build_boot_image [build_artifacts]
+
+append qemu_args " -nographic -smp 4,cores=4"
+
+#
+# Two busy and two idle phases: wait for the second move back to little
+#
+set moved_back {move cpu_phases phases from CPU [23] to [01]}
+run_genode_until $moved_back 90
+run_genode_until $moved_back 30 [output_spawn_id]
+run_genode_until {thread cpu_phases phases cpu=[01] [^\n]* load=[0-9]+\s} 5 [output_spawn_id]
+
+proc fail { what } {
+	puts "Error: $what"
+	exit 1
+}
+
+#
+# CPU and busy share of the thread per period
+#
+set periods {}
+foreach {all cpu busy} [regexp -all -inline \
+	{thread cpu_phases phases cpu=([0-9]+) [^\n]* policy=performance busy=([0-9]+)} $output] {
+	lappend periods [list $cpu $busy]
+}
+
+puts "periods (cpu busy): $periods"
+
+#
+# A thread that gets busy on little may wait 2 periods for the decision
+# plus the hold period after a move: 6 periods in a row are a failure. An
+# idle thread on big leaves once its load estimate, decaying by a quarter
+# per period from about 1022, is below 30 % of little's capacity (about 8
+# periods): 12 periods in a row are a failure.
+#
+set busy_little 0
+set idle_big    0
+foreach p $periods {
+	lassign $p cpu busy
+	if {$cpu <= 1 && $busy >= 900} { incr busy_little } else { set busy_little 0 }
+	if {$cpu >= 2 && $busy <  150} { incr idle_big    } else { set idle_big    0 }
+	if {$busy_little >= 6} { fail "busy thread stayed on little for 6 periods" }
+	if {$idle_big    >= 12} { fail "idle thread stayed on big for 12 periods" }
+}
+
+set up   [regexp -all {move cpu_phases phases from CPU [01] to [23]} $output]
+set down [regexp -all {move cpu_phases phases from CPU [23] to [01]} $output]
+if {$up < 2 || $down < 2} { fail "too few moves up ($up) and down ($down)" }
+
+if {[regexp {move cpu_phases phases from CPU [23] to [23]} $output]} {
+	fail "thread moved within the big class without need" }
+
+puts "Test succeeded"

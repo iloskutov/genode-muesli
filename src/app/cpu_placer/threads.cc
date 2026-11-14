@@ -1,0 +1,139 @@
+/*
+ * \brief  Placement policy and state of each thread
+ * \author Ivan Loskutov
+ * \date   2026-11-14
+ */
+
+/*
+ * SPDX-License-Identifier: MIT
+ */
+
+#include <base/log.h>
+
+#include "performance.h"
+#include "threads.h"
+
+using namespace Cpu_placer;
+
+
+Session_label Threads::_relative(Session_label const &label) const
+{
+	if (!_parent_prefix.valid())
+		return label;
+
+	/* "<parent> -> <rest>" becomes "<rest>" */
+	Session_label const start(_parent_prefix, " -> ");
+	size_t const n = start.length() - 1;
+
+	if (strcmp(label.string(), start.string(), n) != 0)
+		return label;
+
+	return Session_label(Cstring(label.string() + n));
+}
+
+
+void Threads::_apply_config(Entry &e, Node const &config)
+{
+	using Label = String<Session_label::capacity()>;
+	using Name  = String<16>;
+
+	auto policy_of = [] (Name const &name, Policy const fallback) {
+		if (name == "none")        return Policy::NONE;
+		if (name == "pin")         return Policy::PIN;
+		if (name == "performance") return Policy::PERFORMANCE;
+		warning("unknown policy '", name, "'");
+		return fallback;
+	};
+
+	auto selects = [&] (Node const &node) {
+		if (node.has_attribute("label"))
+			return node.attribute_value("label", Label()) == e.label;
+		if (node.has_attribute("label_prefix")) {
+			Label const prefix = node.attribute_value("label_prefix", Label());
+			return strcmp(e.label.string(), prefix.string(), prefix.length() - 1) == 0;
+		}
+		return false;
+	};
+
+	Policy   policy = Policy::NONE;
+	unsigned pin    = 0;
+
+	config.for_each_sub_node("component", [&] (Node const &node) {
+
+		if (!selects(node))
+			return;
+
+		policy = policy_of(node.attribute_value("policy", Name("none")), Policy::NONE);
+		pin    = node.attribute_value("xpos", 0U);
+
+		node.for_each_sub_node("thread", [&] (Node const &thread) {
+			if (thread.attribute_value("name", Trace::Thread_name()) != e.name)
+				return;
+			policy = policy_of(thread.attribute_value("policy", Name("none")), policy);
+			pin    = thread.attribute_value("xpos", pin);
+		});
+	});
+
+	if (e.policy != policy)
+		e.hold = 0;
+
+	e.policy     = policy;
+	e.pin        = pin;
+	e.refused    = false;
+	e.generation = _generation;
+}
+
+
+void Threads::update(Cpu_times const &times, Node const &config,
+                     Classes const &classes, unsigned const saturated)
+{
+	/* new trace session: the subject IDs changed */
+	if (times.generation() != _times_gen) {
+		_flush();
+		_times_gen = times.generation();
+	}
+
+	for (Entry *e = _entries.first(); e; e = e->next())
+		e->seen = false;
+
+	times.for_each([&] (Cpu_times::Thread_sample const &s) {
+
+		if (!s.movable() || s.dead || (_own.valid() && s.label == _own))
+			return;
+
+		Entry *e = _lookup(s.id);
+		if (!e) {
+			try {
+				e = new (_heap) Entry(s.id, _relative(s.label), s.name);
+				_entries.insert(e);
+			}
+			catch (...) {
+				if (!_out_of_ram)
+					error("out of memory for threads, some are not placed");
+				_out_of_ram = true;
+				return;
+			}
+		}
+
+		if (e->generation != _generation)
+			_apply_config(*e, config);
+
+		e->seen  = true;
+		e->valid = true;
+		e->group = s.group;
+		e->cpu   = s.cpu;
+		e->busy  = times.busy_permille(s);
+		e->load  = Performance::estimate(e->load, classes.load(s.cpu, e->busy),
+		                                 times.cpu_busy_permille(s.cpu) >= saturated);
+	});
+
+	/* forget the threads that are gone */
+	Entry *next = nullptr;
+	for (Entry *e = _entries.first(); e; e = next) {
+		next = e->next();
+		if (!e->seen) {
+			_entries.remove(e);
+			destroy(_heap, e);
+		}
+	}
+}
