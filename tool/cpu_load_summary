@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+#
+# \brief  Summary and checks of the CPU load lines of cpu_placer in a log
+# \author Ivan Loskutov
+# \date   2026-11-15
+#
+# SPDX-License-Identifier: MIT
+#
+"""Summarize the "cpu load" lines that cpu_placer logs ('load_log_ms').
+
+    cpu_load_summary <log> [--classes 0-3,4-5,6-7]
+                     [--max-moves-per-min N] [--max-starved N]
+                     [--max-temp C]
+
+A line looks like
+
+    [init -> cpu_placer] cpu load | moves 2 | 0: 12.5% 574 MHz 41 C
+        init -> timer ep 3% | 1: ...
+
+and covers the last placement window. Lines the log split (it cuts long
+lines) are joined again. The summary has, per CPU, the mean
+and highest busy share; per class (CPUs of one clock domain) how often
+each clock was seen; the highest temperature; the moves per minute; and
+two findings:
+
+  starved    a CPU of the smallest class at 90 % or more while a CPU of
+             the biggest class is below 10 % (a thread that should move up)
+  saturated  a CPU at 95 % or more
+
+With limits, the exit status is 1 if a limit is exceeded. Lines of more
+than one boot (several "cpu load" sequences) are summarized together; split
+the log first (repos/pixel/tool/split_serial_log) to look at one boot.
+"""
+
+import argparse, re, sys
+from collections import Counter, defaultdict
+
+LINE = re.compile(r'cpu load \| moves (\d+)(?: \| requests \d+)?(.*)$')
+CPU  = re.compile(r'(\d+): (\d+)\.(\d)%(?: (\d+) MHz)?(?: (\d+) C)?(?: (.*) (\d+)%)?$')
+
+
+PREFIX = re.compile(r'^(\[[^\]]*cpu_placer\] )(.*)$')
+
+
+def lines(path):
+    """The load lines, each joined with the lines the log split it into"""
+    current = None
+    for raw in open(path, errors='replace'):
+        raw = raw.rstrip('\n').rstrip('\r')
+        p = PREFIX.match(raw)
+        if p and 'cpu load |' in p.group(2):
+            if current:
+                yield current
+            current = p.group(2)
+        elif p and current is not None:
+            current += p.group(2)
+        else:
+            if current:
+                yield current
+            current = None
+    if current:
+        yield current
+
+
+def parse(path):
+    samples = []
+    for raw in lines(path):
+        m = LINE.search(raw)
+        if not m:
+            continue
+        cpus = {}
+        for field in m.group(2).split(' | ')[1:]:
+            c = CPU.match(field.strip())
+            if not c:
+                continue
+            cpu = int(c.group(1))
+            cpus[cpu] = {
+                'busy':   int(c.group(2))*10 + int(c.group(3)),
+                'mhz':    int(c.group(4)) if c.group(4) else None,
+                'temp':   int(c.group(5)) if c.group(5) else None,
+                'thread': c.group(6),
+            }
+        samples.append((int(m.group(1)), cpus))
+    return samples
+
+
+def classes_from(arg):
+    result = []
+    for part in arg.split(','):
+        first, _, last = part.partition('-')
+        result.append(list(range(int(first), int(last or first) + 1)))
+    return result
+
+
+def main():
+    ap = argparse.ArgumentParser(description='Summary of the cpu_placer load lines')
+    ap.add_argument('log')
+    ap.add_argument('--classes', default='0-3,4-5,6-7',
+                    help='CPUs per class, smallest first (default: Pixel 7)')
+    ap.add_argument('--period-s', type=float, default=10.0,
+                    help='seconds between two lines (load_log_ms, default 10)')
+    ap.add_argument('--max-moves-per-min', type=float)
+    ap.add_argument('--max-starved', type=int)
+    ap.add_argument('--max-temp', type=int)
+    args = ap.parse_args()
+
+    samples = parse(args.log)
+    if not samples:
+        sys.exit(f'{args.log}: no "cpu load" lines')
+
+    classes = classes_from(args.classes)
+    small, big = classes[0], classes[-1]
+
+    busy = defaultdict(list)
+    clocks = [Counter() for _ in classes]
+    temps = Counter()
+    moves = 0
+    starved, saturated = [], []
+
+    for n, (m, cpus) in enumerate(samples):
+        moves += m
+        for cpu, v in cpus.items():
+            busy[cpu].append(v['busy'])
+            if v['busy'] >= 950:
+                saturated.append((n, cpu, v['thread']))
+            if v['temp'] is not None:
+                temps[cpu] = max(temps[cpu], v['temp'])
+        for k, members in enumerate(classes):
+            for cpu in members[:1]:
+                if cpu in cpus and cpus[cpu]['mhz'] is not None:
+                    clocks[k][cpus[cpu]['mhz']] += 1
+        hot   = [c for c in small if c in cpus and cpus[c]['busy'] >= 900]
+        idle  = [c for c in big   if c in cpus and cpus[c]['busy'] < 100]
+        if hot and idle:
+            starved.append((n, hot, [cpus[c]['thread'] for c in hot]))
+
+    minutes = len(samples)*args.period_s/60
+    print(f'{len(samples)} lines, about {minutes:.1f} min')
+
+    print('\nbusy per CPU (mean / highest):')
+    for cpu in sorted(busy):
+        values = busy[cpu]
+        print(f'  {cpu}: {sum(values)/len(values)/10:5.1f}% / {max(values)/10:5.1f}%')
+
+    print('\nclocks per class (MHz: lines):')
+    for k, members in enumerate(classes):
+        seen = ', '.join(f'{mhz}: {cnt}' for mhz, cnt in sorted(clocks[k].items()))
+        print(f'  CPUs {members[0]}-{members[-1]}: {seen or "no clock in the log"}')
+
+    if temps:
+        print('\nhighest temperature: ' +
+              ', '.join(f'{cpu}: {t} C' for cpu, t in sorted(temps.items())))
+
+    rate = moves/minutes if minutes else 0
+    print(f'\nmoves: {moves}, {rate:.1f} per minute')
+    print(f'starved (small class busy, big class idle): {len(starved)} lines')
+    for n, hot, threads in starved[:5]:
+        print(f'  line {n}: CPUs {hot}: {threads}')
+    print(f'saturated CPUs: {len(saturated)} times')
+    for n, cpu, thread in saturated[:5]:
+        print(f'  line {n}: CPU {cpu}: {thread}')
+
+    failed = []
+    if args.max_moves_per_min is not None and rate > args.max_moves_per_min:
+        failed.append(f'{rate:.1f} moves per minute > {args.max_moves_per_min}')
+    if args.max_starved is not None and len(starved) > args.max_starved:
+        failed.append(f'{len(starved)} starved lines > {args.max_starved}')
+    if args.max_temp is not None and temps and max(temps.values()) > args.max_temp:
+        failed.append(f'{max(temps.values())} C > {args.max_temp} C')
+
+    for f in failed:
+        print(f'FAILED: {f}')
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == '__main__':
+    main()
