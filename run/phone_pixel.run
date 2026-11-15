@@ -107,37 +107,8 @@ proc phone_report_policies { } {
 			"    + policy | label: phone_timing -> modem_state   | report: modem -> state"
 			"    + policy | label: phone_timing -> network_state | report: modem_link -> network_state"
 			""} "\n"] }
-	append policies [join {
-		"    + policy | label: cpu_placer -> cpufreq          | report: platform -> cpufreq"
-		"    + policy | label: platform -> cpufreq_request    | report: cpu_placer -> cpufreq_request"
-		""} "\n"]
 	return $policies }
 
-#
-# Thread placement and clocks (CPU_PLACER=yes): the classes with the
-# capacities measured on the phone (run/cpu_capacity_pixel of the WIP tree,
-# 2026-10-17), the clusters of the platform driver; without a temperature,
-# mid and big stay below their highest clocks
-#
-proc cpu_placer_node { } {
-	return {
-+ start cpu_placer | caps: 200 | ram: 4M
-  + config | period_ms: 20 | placement_periods: 5 | cpufreq: yes | load_log_ms: 10000
-    + class | name: little | cpus: 0-3 | capacity: 367  | max_khz: 1803000
-    + class | name: mid    | cpus: 4-5 | capacity: 846  | max_khz: 2348000
-    + class | name: big    | cpus: 6-7 | capacity: 1024 | max_khz: 2850000
-    + cluster | id: 2 | floor_khz: 300000 | ceiling_khz: 1803000
-    + cluster | id: 3 | floor_khz: 400000 | ceiling_khz: 2348000 | blind_ceiling_khz: 1999000
-    + cluster | id: 4 | floor_khz: 500000 | ceiling_khz: 2850000 | blind_ceiling_khz: 2048000
-    + component | label_prefix: | policy: performance
-    + component | label: phone_timing | policy: none
-  + route
-    + service TRACE  | + parent | label:
-    + service ROM    | label: cpufreq | + child report_rom
-    + service Report | + child report_rom
-    + service Timer  | + child timer
-    + any-service    | + parent
-} }
 
 #
 # The ROMs of the components on modem_b come from its file system
@@ -160,7 +131,6 @@ build [concat {core init lib/ld timer} [gui_build] [phone_targets] \
               [modem_stack_targets] {server/fs_rom driver/audio/pixel
                                       server/record_play_mixer app/audio_control}]
 
-build { app/cpu_placer }
 if {$rpc_count ne ""} { build { app/trace_rpc_count trace/policy/rpc_name } }
 if {$timing} { build { test/phone_timing } }
 
@@ -348,26 +318,24 @@ set drivers [string map [list \
 if {[string first "+ child report_rom" $drivers] < 0} {
 	puts stderr "Error: the panel's config route was not set"; exit 1 }
 
-# the clocks of the CPU clusters from the platform driver, for cpu_placer
-set start  [string first "\n+ start platform " $drivers]
-set config [string first "\n  + config | rtc: yes\n" $drivers $start]
-set route  [string first "\n  + route\n" $drivers $start]
-set next   [string first "\n+ start " $drivers [expr $start + 1]]
-if {$start < 0 || $config < 0 || $route < 0 || ($next >= 0 && $route > $next)} {
-	puts stderr "Error: the platform driver's cpufreq was not set"; exit 1 }
-set at [expr $route + [string length "\n  + route\n"]]
-set drivers [string cat [string range $drivers 0 [expr $at - 1]] \
-	"    + service ROM    | label: cpufreq_request | + child report_rom\n" \
-	"    + service Report | + child report_rom\n" \
-	[string range $drivers $at end]]
-set at [expr $config + [string length "\n  + config | rtc: yes"]]
-set drivers [string cat [string range $drivers 0 [expr $at - 1]] \
-	" | cpufreq: yes" [expr {$cpufreq_stats ? " | cpufreq_stats: yes" : ""}] \
-	[string range $drivers $at end]]
+# the cost of the clock changes in the platform driver's log (CPUFREQ_STATS)
+if {$cpufreq_stats} {
+	set attrs "\n  + config | rtc: yes | cpufreq: yes\n"
+	if {[string first $attrs $drivers] < 0} {
+		puts stderr "Error: the platform driver's cpufreq_stats was not set"; exit 1 }
+	set drivers [string map [list $attrs "\n  + config | rtc: yes | cpufreq: yes | cpufreq_stats: yes\n"] $drivers]
+}
+
+# the timing probe stays on its CPU (TIMING)
+if {$timing} {
+	set catch_all "    + component | label_prefix: | policy: performance\n"
+	if {[string first $catch_all $drivers] < 0} {
+		puts stderr "Error: no catch-all of cpu_placer for phone_timing"; exit 1 }
+	set drivers [string map [list $catch_all \
+		"$catch_all    + component | label: phone_timing | policy: none\n"] $drivers]
+}
 
 set config_head [phone_config_head]
-if {![regsub {(\n  \+ service IO_MEM)} $config_head "\\1\n  + service TRACE" config_head]} {
-	puts stderr "Error: TRACE was not added to the parent's services"; exit 1 }
 
 set phone_config [string cat $config_head$drivers {
 + start exynos_ufs | caps: 500 | ram: 128M
@@ -461,7 +429,7 @@ set phone_config [string cat $config_head$drivers {
     + service ROM    | + child fs_rom
     + service Report | + child report_rom
     + any-service    | + parent
-} [cpu_placer_node] [rpc_count_node] [timing_node] {-
+} [rpc_count_node] [timing_node] {-
 }]
 
 install_config [gui_config $phone_config]

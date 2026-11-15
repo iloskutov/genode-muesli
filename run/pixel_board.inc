@@ -12,7 +12,10 @@
 # 'gs201_i2c' is the bus of the PMIC's Type-C controller (hsi2c13), which
 # the USB gadget driver 'exynos_usb_gadget' asks for the cable.
 #
-# The platform driver also serves the clock of the PMIC as Rtc service.
+# The platform driver also serves the clock of the PMIC as Rtc service and
+# sets the clocks of the CPU clusters ('cpufreq'), as 'cpu_placer' asks
+# ('pixel_cpu_placer_node', with the report_rom policies of
+# 'pixel_cpu_placer_report_policies' at a 'report_rom').
 #
 
 #
@@ -162,12 +165,47 @@ proc pixel_platform_node { drivers } {
     + service Platform
     + service Dma
     + service Rtc
-  + config | rtc: yes
+  + config | rtc: yes | cpufreq: yes
 } $policies {  + route
-    + service Timer | + child timer
-    + any-service   | + parent
+    + service ROM    | label: cpufreq_request | + child report_rom
+    + service Report | + child report_rom
+    + service Timer  | + child timer
+    + any-service    | + parent
 }]
 }
+
+
+#
+# Thread placement and clocks: the classes with the capacities measured on
+# the phone (run/cpu_capacity_pixel of the WIP tree, 2026-10-17), the
+# clusters of the platform driver; without a temperature, mid and big stay
+# below their highest clocks. Threads start on CPU 0, cpu_placer moves them
+# by their load. It needs the parent's TRACE service.
+#
+proc pixel_cpu_placer_node { } {
+	return {
++ start cpu_placer | caps: 200 | ram: 4M
+  + config | period_ms: 20 | placement_periods: 5 | cpufreq: yes | load_log_ms: 10000
+    + class | name: little | cpus: 0-3 | capacity: 367  | max_khz: 1803000
+    + class | name: mid    | cpus: 4-5 | capacity: 846  | max_khz: 2348000
+    + class | name: big    | cpus: 6-7 | capacity: 1024 | max_khz: 2850000
+    + cluster | id: 2 | floor_khz: 300000 | ceiling_khz: 1803000
+    + cluster | id: 3 | floor_khz: 400000 | ceiling_khz: 2348000 | blind_ceiling_khz: 1999000
+    + cluster | id: 4 | floor_khz: 500000 | ceiling_khz: 2850000 | blind_ceiling_khz: 2048000
+    + component | label_prefix: | policy: performance
+  + route
+    + service TRACE  | + parent | label:
+    + service ROM    | label: cpufreq | + child report_rom
+    + service Report | + child report_rom
+    + service Timer  | + child timer
+    + any-service    | + parent
+} }
+
+proc pixel_cpu_placer_report_policies { } {
+	return [join {
+		"    + policy | label: cpu_placer -> cpufreq       | report: platform -> cpufreq"
+		"    + policy | label: platform -> cpufreq_request | report: cpu_placer -> cpufreq_request"
+		""} "\n"] }
 
 
 proc pixel_pio_node { drivers } {

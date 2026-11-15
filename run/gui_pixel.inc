@@ -6,8 +6,10 @@
 # (pixel_board.inc); the platform driver also serves the clock of the PMIC
 # as Rtc service. The
 # touchscreen and the keys are merged by 'event_filter' into nitpicker's
-# Event service, the panel captures nitpicker. The log goes to 'adb logcat',
-# only the errors to the UART (adb_log.inc, ADB_LOG=no for the UART).
+# Event service, the panel captures nitpicker. 'cpu_placer' places the
+# threads on the CPUs and sets their clocks (pixel_board.inc). The log goes
+# to 'adb logcat', only the errors to the UART (adb_log.inc, ADB_LOG=no for
+# the UART).
 #
 # The scenario puts the procs below into its build list and its config.
 #
@@ -20,6 +22,7 @@ proc gui_build { } {
 		driver/touch/ft3658
 		driver/keys/gs201
 		server/event_filter
+		app/cpu_placer
 	} [adb_log_build]]
 }
 
@@ -27,7 +30,8 @@ proc gui_build { } {
 proc gui_parent_provides { } {
 	return {
   + service IRQ
-  + service IO_MEM}
+  + service IO_MEM
+  + service TRACE}
 }
 
 
@@ -102,7 +106,7 @@ proc gui_drivers { } {
     + service IRQ       | + child gs201_pio
     + service Event     | + child event_filter | label: keys
     + any-service       | + parent
-} [adb_log_nodes]]
+} [pixel_cpu_placer_node] [adb_log_nodes]]
 }
 
 
@@ -114,7 +118,8 @@ proc gui_install_files { } {
 
 proc gui_lock_attr       { } { return [adb_lock_attr] }
 proc gui_lock_route      { } { return [adb_lock_route] }
-proc gui_report_policies { } { return [adb_report_policies] }
+proc gui_report_policies { } {
+	return [string cat [pixel_cpu_placer_report_policies] [adb_report_policies]] }
 proc gui_config { config } { return [adb_config $config] }
 
 
