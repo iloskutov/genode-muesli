@@ -11,8 +11,9 @@
  *
  *   config | uart: no | size: 256K
  *
- *   uart  also write every line to the component's own LOG. The client then
- *         waits for the UART, so it is for a system that may hang or reset.
+ *   uart  also write lines to the component's own LOG: "yes" every line,
+ *         "errors" only the lines of 'Genode::error'. The client then waits
+ *         for the UART, so "yes" is for a system that may hang or reset.
  *   size  size of the ring, at least 4K. It comes from the component's RAM quota.
  */
 
@@ -103,7 +104,25 @@ struct Log_ring::Main
 
 	Attached_rom_dataspace _config { _env, "config" };
 
-	bool const _uart = _config.node().attribute_value("uart", false);
+	enum class Uart { NO, ERRORS, YES };
+
+	Uart const _uart = [&] {
+		using Value = String<8>;
+		Value const v = _config.node().attribute_value("uart", Value("no"));
+		if (v == "yes")    return Uart::YES;
+		if (v == "errors") return Uart::ERRORS;
+		return Uart::NO; } ();
+
+	/* as 'Genode::error' starts a line, after the color code */
+	static bool _error(char const *text, size_t len)
+	{
+		char const *prefix = "Error: ";
+		size_t const prefix_len = strlen(prefix);
+		for (size_t i = 0; i + prefix_len <= len && i < 8; i++)
+			if (!strcmp(text + i, prefix, prefix_len))
+				return true;
+		return false;
+	}
 
 	size_t const _size = max(size_t(_config.node().attribute_value("size",
 	                                Number_of_bytes(256*1024))), size_t(4096));
@@ -132,7 +151,7 @@ struct Log_ring::Main
 		_history.put(text, len);
 		_history.put("\n", 1);
 
-		if (_uart)
+		if (_uart == Uart::YES || (_uart == Uart::ERRORS && _error(text, len)))
 			log(prefix, Cstring(text, len));
 
 		for (Terminal_component *r : _readers)

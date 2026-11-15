@@ -10,12 +10,14 @@ Config, with the defaults:
 
 ! config | uart: no | size: 256K
 
-:uart: also write each line to the component's own LOG, which reaches the UART.
+:uart: also write lines to the component's own LOG, which reaches the UART: "yes"
+  every line, "errors" only the lines of 'Genode::error' ("Error: ...").
 :size: size of the ring, at least 4K. It comes from the component's RAM quota.
 
 A line in the ring costs a copy. A line on the UART makes the client wait until it
 is written, about 9 ms for 100 bytes at 115200 baud, and meanwhile blocks all other
-clients. Enable 'uart' when the system may hang or reset, the ring is lost then.
+clients. Set 'uart' to "yes" when the system may hang or reset, the ring is lost then;
+"errors" keeps the errors on the UART at little cost.
 
 The history has a host test:
 
