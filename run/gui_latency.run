@@ -1,0 +1,150 @@
+#
+# Latency of the GUI path (test/gui_latency): nitpicker and the probe
+#
+# The probe submits a touch to nitpicker every 250 ms, paints its view in
+# another colour when the touch arrives, and measures when the pixels are
+# composed (its own capture session). No display driver: the probe's
+# capture buffer is the screen. Runs on Qemu and on the Pixel 7
+# (device_test gui_latency 90).
+#
+# Environment:
+#
+#   GUI_LATENCY_LOAD=yes    two threads busy all the time on CPU 0, where
+#                           nitpicker and the probe start
+#   GUI_LATENCY_PLACER=yes  (Pixel 7) the platform driver sets the clocks
+#                           and cpu_placer places all threads
+#
+
+proc env_yes { name } {
+	return [expr {[info exists ::env($name)] && $::env($name) eq "yes"}] }
+
+set load   [env_yes GUI_LATENCY_LOAD]
+set placer [env_yes GUI_LATENCY_PLACER]
+
+if {$placer} { assert {[have_board google_pixel7]} }
+
+build { core init lib/ld timer server/nitpicker test/gui_latency }
+if {$load}   { build { test/cpu_phases } }
+if {$placer} { build { driver/platform/gs201 server/report_rom app/cpu_placer } }
+
+proc placer_nodes { } {
+	if {!$::placer} { return "" }
+	return {
++ start report_rom | ram: 2M
+  + provides
+    + service Report
+    + service ROM
+  + config
+    + policy | label: cpu_placer -> cpufreq       | report: platform -> cpufreq
+    + policy | label: platform -> cpufreq_request | report: cpu_placer -> cpufreq_request
+  + route | + any-service | + parent
+
++ start platform | caps: 150 | ram: 2M | managing_system: yes
+  + binary gs201_platform
+  + provides
+    + service Platform
+    + service Dma
+  + config | cpufreq: yes
+  + route
+    + service ROM    | label: cpufreq_request | + child report_rom
+    + service Report | + child report_rom
+    + service Timer  | + child timer
+    + any-service    | + parent
+
++ start cpu_placer | caps: 200 | ram: 4M
+  + config | period_ms: 20 | placement_periods: 5 | cpufreq: yes | load_log_ms: 2000
+    + class | name: little | cpus: 0-3 | capacity: 367  | max_khz: 1803000
+    + class | name: mid    | cpus: 4-5 | capacity: 846  | max_khz: 2348000
+    + class | name: big    | cpus: 6-7 | capacity: 1024 | max_khz: 2850000
+    + cluster | id: 2 | floor_khz: 300000 | ceiling_khz: 1803000
+    + cluster | id: 3 | floor_khz: 400000 | ceiling_khz: 2348000 | blind_ceiling_khz: 1999000
+    + cluster | id: 4 | floor_khz: 500000 | ceiling_khz: 2850000 | blind_ceiling_khz: 2048000
+    + component | label_prefix: | policy: performance
+  + route
+    + service TRACE  | + parent | label:
+    + service ROM    | label: cpufreq | + child report_rom
+    + service Report | + child report_rom
+    + service Timer  | + child timer
+    + any-service    | + parent
+} }
+
+create_boot_directory
+
+proc load_nodes { } {
+	if {!$::load} { return "" }
+	set nodes ""
+	foreach name { burn_1 burn_2 } {
+		append nodes [string cat {
++ start } $name { | caps: 100 | ram: 2M
+  + binary test-cpu_phases
+  + affinity | xpos: 0 | ypos: 0 | width: 1 | height: 1
+  + config | busy_ms: 1000 | idle_ms: 0 | delay_ms: 0
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+}] }
+	return $nodes
+}
+
+install_config [string cat {
+config
++ parent-provides
+  + service LOG
+  + service PD
+  + service CPU
+  + service ROM
+  + service IRQ
+  + service IO_MEM
+  + service TRACE
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start nitpicker | caps: 150 | ram: 16M
+  + affinity | xpos: 0 | ypos: 0 | width: 1 | height: 1
+  + provides
+    + service Gui
+    + service Capture
+    + service Event
+  + config
+    + capture
+    + event
+    + domain default | layer: 1 | content: client | label: no | hover: always | focus: click
+    + default-policy | domain: default
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+
++ start gui_latency | caps: 120 | ram: 24M
+  + binary test-gui_latency
+  + affinity | xpos: 0 | ypos: 0 | width: 1 | height: 1
+  + config | x: 0 | y: 0 | size: 64 | interval_ms: 250 | taps: 160 | report_every: 40
+  + route
+    + service Gui     | + child nitpicker
+    + service Capture | + child nitpicker
+    + service Event   | + child nitpicker
+    + service Timer   | + child timer
+    + any-service     | + parent
+} [load_nodes] [placer_nodes] {-
+}]
+
+if {$placer} {
+	copy_file [file join [repository_contains board/google_pixel7/devices] \
+	                     board google_pixel7 devices] [run_dir]/genode/devices }
+
+build_boot_image [build_artifacts]
+
+append qemu_args " -nographic -smp 4,cores=4"
+
+if {[have_board google_pixel7]} {
+	run_genode_until forever }
+
+run_genode_until {--- gui latency done ---|no measurement yet[^\n]*\n} 120
+
+if {![regexp {latency us \| touches [0-9]+} $output]} {
+	puts "Error: no latency line"; exit 1 }
+
+puts "Test succeeded"
