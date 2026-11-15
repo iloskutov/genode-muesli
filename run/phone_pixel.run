@@ -45,7 +45,9 @@
 # CPU_PLACER_PLACEMENT_MS (its placement period, default 100),
 # CPUFREQ_STATS (default no: the platform driver logs its clock changes),
 # RPC_COUNT (profiling: "all" or a label prefix, trace_rpc_count logs the
-# RPCs of those threads every second), ADB_LOG (default yes: the log goes to
+# RPCs of those threads every second), TIMING (profiling, default no:
+# test/phone_timing on CPU 1 logs how long its calls to core take every 10 s
+# and when the lock screen's and the modem's reports change), ADB_LOG (default yes: the log goes to
 # 'adb logcat', only the errors to the UART, see adb_log.inc; ADB_LOG=no for
 # all of it on the UART), LOG_UART (default no: with ADB, every line to the
 # UART as well).
@@ -82,6 +84,9 @@ set cpufreq_stats [expr {[env_or CPUFREQ_STATS no] eq "yes"}]
 # profiling: count the RPCs of the threads with this label prefix ("all")
 set rpc_count [env_or RPC_COUNT ""]
 
+# profiling: the waits of calls to core, the times of the reports
+set timing [expr {[env_or TIMING no] eq "yes"}]
+
 proc shell_rows { } {
 	return [join { "status_height: 96" "buttons_height: 160" "keyboard_height: 720"
 	               "notification_height: 260" "volume_height: 200" } " | "] }
@@ -106,6 +111,13 @@ proc phone_report_policies { } {
 		"    + policy | label: audio_control -> audio_request   | report: faenschterli -> audio_request"
 		"      . loudspeaker, mute, call volume: the shell does not ask for them yet, the ROM stays empty"
 		""} "\n"]
+	if {$::timing} {
+		append policies [join {
+			"    + policy | label: phone_timing -> lock_state    | report: lock -> state"
+			"    + policy | label: phone_timing -> lock_display  | report: lock -> display"
+			"    + policy | label: phone_timing -> modem_state   | report: modem -> state"
+			"    + policy | label: phone_timing -> network_state | report: modem_link -> network_state"
+			""} "\n"] }
 	if {$::cpu_placer} {
 		append policies [join {
 			"    + policy | label: cpu_placer -> cpufreq          | report: platform -> cpufreq"
@@ -131,6 +143,7 @@ proc cpu_placer_node { } {
     + cluster | id: 3 | floor_khz: 400000 | ceiling_khz: 2348000 | blind_ceiling_khz: 1999000
     + cluster | id: 4 | floor_khz: 500000 | ceiling_khz: 2850000 | blind_ceiling_khz: 2048000
     + component | label_prefix: | policy: performance
+    + component | label: phone_timing | policy: none
   + route
     + service TRACE  | + parent | label:
     + service ROM    | label: cpufreq | + child report_rom
@@ -184,6 +197,28 @@ build [concat {core init lib/ld timer} [gui_build] [phone_targets] \
 
 if {$cpu_placer} { build { app/cpu_placer } }
 if {$rpc_count ne ""} { build { app/trace_rpc_count trace/policy/rpc_name } }
+if {$timing} { build { test/phone_timing } }
+
+proc timing_node { } {
+	if {!$::timing} { return "" }
+	return {
++ start phone_timing
+  + binary test-phone_timing
+  + affinity | xpos: 1 | width: 1 | height: 1
+  + config | period_ms: 10 | report_ms: 10000
+    + rom | label: lock_state
+    + rom | label: lock_display
+    + rom | label: modem_state
+    + rom | label: network_state
+  + route
+    + service ROM | label: lock_state    | + child report_rom
+    + service ROM | label: lock_display  | + child report_rom
+    + service ROM | label: modem_state   | + child report_rom
+    + service ROM | label: network_state | + child report_rom
+    + any-service
+      + parent
+      + any-child
+} }
 
 proc rpc_count_node { } {
 	if {$::rpc_count eq ""} { return "" }
@@ -464,7 +499,7 @@ set phone_config [string cat $config_head$drivers {
     + service ROM    | + child fs_rom
     + service Report | + child report_rom
     + any-service    | + parent
-} [cpu_placer_node] [rpc_count_node] {-
+} [cpu_placer_node] [rpc_count_node] [timing_node] {-
 }]
 
 install_config [gui_config $phone_config]
