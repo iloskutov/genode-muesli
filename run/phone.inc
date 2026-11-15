@@ -29,8 +29,7 @@
 # rows ('shell_rows', attributes of the shell's config). Where the UI's
 # ROMs come from, it may say by 'phone_rom_route' (a route line before the
 # fallback of each UI component, default none) and 'phone_file' (the target
-# of a file's route, default the parent), and where they run by
-# 'phone_affinity' (default anywhere).
+# of a file's route, default the parent).
 #
 # The shell, the keyboard, the apps, telephony, and LVGL come from the depot
 # of this tree. Build them with Goa, from 'goa-packages':
@@ -49,15 +48,6 @@ source [genode_dir]/repos/muesli/run/fonts.inc
 
 if {[info procs phone_rom_route] eq ""} {
 	proc phone_rom_route { } { return "" } }
-
-#
-# The CPU of a component by its role: 'input' (nitpicker, the lock screen),
-# 'display' (the window manager and its helpers), 'shell', 'apps', or
-# 'services' (telephony and the other servers): a '+ affinity' line on a
-# board with several CPUs, else none
-#
-if {[info procs phone_affinity] eq ""} {
-	proc phone_affinity { role } { return "" } }
 
 #
 # The idle timeout of the lock screen, as config attribute (default none)
@@ -138,7 +128,7 @@ proc phone_config_head { } {
 proc phone_base_nodes { } {
 	return [subst {
 + start nitpicker | caps: 150 | ram: 8M
-[phone_affinity input]  + provides
+  + provides
     + service Gui
     + service Capture
     + service Event
@@ -164,7 +154,7 @@ proc phone_base_nodes { } {
       + any-child
 
 + start report_rom | caps: 400 | ram: 4M
-[phone_affinity services]  + provides
+  + provides
     + service Report
     + service ROM
   + config | verbose: no
@@ -212,7 +202,7 @@ proc phone_base_nodes { } {
       . for a test that drives the modem stub, none in these scenarios
 [phone_report_policies][gui_report_policies]
 + start focus | caps: 100 | ram: 2M
-[phone_affinity services]  . the keyboard focus of nitpicker: the lock screen while locked
+  . the keyboard focus of nitpicker: the lock screen while locked
   + binary rom_filter
   + provides | + service ROM
   + config
@@ -230,7 +220,7 @@ proc phone_base_nodes { } {
       + any-child
 
 + start fonts | caps: 300 | ram: 16M
-[phone_affinity display]  + binary vfs
+  + binary vfs
   + provides | + service File_system
   + config
     + vfs
@@ -244,7 +234,7 @@ proc phone_base_nodes { } {
     + default-policy | root: /font
 
 + start lock | caps: 400 | ram: 64M
-[phone_affinity input]  + config | pin: 1234 | width: [screen_width] | height: [screen_height] | lock_key: [power_key]
+  + config | pin: 1234 | width: [screen_width] | height: [screen_height] | lock_key: [power_key]
            | notifications: yes[phone_lock_idle][gui_lock_attr]
   + route
 [gui_lock_route]    + service ROM | label: touch         | + child report_rom
@@ -264,7 +254,7 @@ proc phone_base_nodes { } {
 proc phone_ui_nodes { } {
 	return [subst {
 + start wm | caps: 200 | ram: 8M
-[phone_affinity display]  + provides
+  + provides
     + service Gui
     + service Report
     + service ROM
@@ -283,7 +273,7 @@ proc phone_ui_nodes { } {
       + any-child
 
 + start layouter | caps: 200 | ram: 4M
-[phone_affinity display]  + binary window_layouter
+  + binary window_layouter
   + config | rules: rom
   + route
     + service ROM    | label: window_list       | + child report_rom
@@ -298,7 +288,7 @@ proc phone_ui_nodes { } {
       + any-child
 
 + start decorator
-[phone_affinity display]  + binary borderless_decorator
+  + binary borderless_decorator
   + route
     + service ROM | label: window_layout | + child report_rom
     + service Gui                        | + child wm
@@ -307,7 +297,7 @@ proc phone_ui_nodes { } {
       + any-child
 
 + start faenschterli | caps: 400 | ram: 160M
-[phone_affinity shell]  + config | [shell_rows]
+  + config | [shell_rows]
            | volume_up_key: [volume_up_key] | volume_down_key: [volume_down_key]
     + libc    | stdout: /dev/log | stderr: /dev/log
     + pthread | placement: all-cpus
@@ -327,7 +317,7 @@ proc phone_ui_nodes { } {
       + any-child
 
 + start keyboard | caps: 300 | ram: 48M
-[phone_affinity shell]  + binary faenschterli_keyboard
+  + binary faenschterli_keyboard
   + config
     + libc    | stdout: /dev/log | stderr: /dev/log
     + pthread | placement: all-cpus
@@ -340,7 +330,7 @@ proc phone_ui_nodes { } {
       + any-child
 
 + start runtime | caps: 1000 | ram: 200M
-[phone_affinity apps]  . the running apps, started and stopped by the shell
+  . the running apps, started and stopped by the shell
   + binary init
   + route
     + service ROM      | label: config               | + child report_rom
@@ -355,7 +345,7 @@ proc phone_ui_nodes { } {
       + any-child
 
 + start contacts | caps: 200 | ram: 4M
-[phone_affinity services]  . the contacts, in RAM until the next start
+  . the contacts, in RAM until the next start
   + binary contacts_service
   + provides | + service Contacts
   + config
@@ -369,7 +359,7 @@ proc phone_ui_nodes { } {
       + any-child
 
 + start modem_link | caps: 200 | ram: 4M
-[phone_affinity services]  + config | attach_apn: internet
+  + config | attach_apn: internet
   + route
     + service ROM    | label: modem_state  | + child report_rom
     + service ROM    | label: call_request | + child report_rom
@@ -382,7 +372,7 @@ proc phone_ui_nodes { } {
       + any-child
 
 + start call_log | caps: 200 | ram: 4M
-[phone_affinity services]  + config
+  + config
     + vfs | + ram
   + route
     + service ROM    | label: modem_state | + child report_rom
@@ -396,7 +386,7 @@ proc phone_ui_nodes { } {
       + any-child
 
 + start sms_store | caps: 200 | ram: 8M
-[phone_affinity services]  + config
+  + config
     + vfs | + ram
   + route
     + service ROM    | label: modem_state   | + child report_rom
@@ -409,7 +399,7 @@ proc phone_ui_nodes { } {
       + any-child
 
 + start notifications | caps: 100 | ram: 2M
-[phone_affinity services]  + route
+  + route
     + service ROM    | label: call_log | + child report_rom
     + service ROM    | label: messages | + child report_rom
     + service Report                   | + child report_rom
@@ -423,7 +413,7 @@ proc phone_ui_nodes { } {
 proc phone_stub_node { } {
 	return [subst {
 + start modem | caps: 100 | ram: 2M
-[phone_affinity services]  . a modem without a modem: F6 rings, F7 delivers an SMS
+  . a modem without a modem: F6 rings, F7 delivers an SMS
   + binary modem_stub
   + route
     + service ROM | label: config        | + child report_rom

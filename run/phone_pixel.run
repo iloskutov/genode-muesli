@@ -40,10 +40,7 @@
 # 'pixel_modem_device.tar') and 'tool/pull_audio_firmware' (the archive
 # 'pixel_audio_firmware.tar', or the one AUDIO_FW names). Environment:
 # SIM_PIN (if the SIM has one), ATTACH_APN (default internet),
-# RIL_LOG_LEVEL (default warn), CPU_PLACER (default yes, see below),
-# CPU_PLACER_PERIOD_MS (its sampling period, default 20),
-# CPU_PLACER_PLACEMENT_MS (its placement period, default 100),
-# CPUFREQ_STATS (default no: the platform driver logs its clock changes),
+# RIL_LOG_LEVEL (default warn), CPUFREQ_STATS (default no: the platform driver logs its clock changes),
 # RPC_COUNT (profiling: "all" or a label prefix, trace_rpc_count logs the
 # RPCs of those threads every second), TIMING (profiling, default no:
 # test/phone_timing on CPU 1 logs how long its calls to core take every 10 s
@@ -52,13 +49,11 @@
 # all of it on the UART), LOG_UART (default no: with ADB, every line to the
 # UART as well).
 #
-# CPUs: every component starts on the CPU of its role (see
-# 'phone_affinity'). With CPU_PLACER=yes, 'cpu_placer' of the base then
-# moves threads between the little, mid and big cores by their load, sets
-# the clocks of the three clusters through the platform driver, and lowers
-# them when a cluster gets hot; it logs the load every 10 s. With
-# CPU_PLACER=no, the threads stay where they started, at the clocks the
-# boot loader left.
+# CPUs: no component has a CPU of its own; threads start on CPU 0 and
+# 'cpu_placer' moves them between the little, mid and big cores by their
+# load, sets the clocks of the three clusters through the platform driver
+# ('cpufreq'), and lowers them when a cluster gets hot; it logs the load
+# every 10 s. Both are part of the base in the boot image.
 #
 #   make run/phone_pixel KERNEL=hw BOARD=google_pixel7
 #
@@ -71,12 +66,6 @@ proc env_or { name default } {
 set sim_pin       [env_or SIM_PIN ""]
 set attach_apn    [env_or ATTACH_APN internet]
 set ril_log_level [env_or RIL_LOG_LEVEL warn]
-set cpu_placer    [expr {[env_or CPU_PLACER yes] ne "no"}]
-
-# sampling period of cpu_placer and its placement period
-set placer_period_ms    [env_or CPU_PLACER_PERIOD_MS 20]
-set placer_placement_ms [env_or CPU_PLACER_PLACEMENT_MS 100]
-set placer_periods      [expr {max(1, $placer_placement_ms/$placer_period_ms)}]
 
 # the platform driver logs the cost of the clock changes every 10 s
 set cpufreq_stats [expr {[env_or CPUFREQ_STATS no] eq "yes"}]
@@ -118,11 +107,10 @@ proc phone_report_policies { } {
 			"    + policy | label: phone_timing -> modem_state   | report: modem -> state"
 			"    + policy | label: phone_timing -> network_state | report: modem_link -> network_state"
 			""} "\n"] }
-	if {$::cpu_placer} {
-		append policies [join {
-			"    + policy | label: cpu_placer -> cpufreq          | report: platform -> cpufreq"
-			"    + policy | label: platform -> cpufreq_request    | report: cpu_placer -> cpufreq_request"
-			""} "\n"] }
+	append policies [join {
+		"    + policy | label: cpu_placer -> cpufreq          | report: platform -> cpufreq"
+		"    + policy | label: platform -> cpufreq_request    | report: cpu_placer -> cpufreq_request"
+		""} "\n"]
 	return $policies }
 
 #
@@ -132,10 +120,9 @@ proc phone_report_policies { } {
 # mid and big stay below their highest clocks
 #
 proc cpu_placer_node { } {
-	if {!$::cpu_placer} { return "" }
-	return [string cat {
+	return {
 + start cpu_placer | caps: 200 | ram: 4M
-  + config | period_ms: } $::placer_period_ms { | placement_periods: } $::placer_periods { | cpufreq: yes | load_log_ms: 10000
+  + config | period_ms: 20 | placement_periods: 5 | cpufreq: yes | load_log_ms: 10000
     + class | name: little | cpus: 0-3 | capacity: 367  | max_khz: 1803000
     + class | name: mid    | cpus: 4-5 | capacity: 846  | max_khz: 2348000
     + class | name: big    | cpus: 6-7 | capacity: 1024 | max_khz: 2850000
@@ -150,7 +137,7 @@ proc cpu_placer_node { } {
     + service Report | + child report_rom
     + service Timer  | + child timer
     + any-service    | + parent
-}] }
+} }
 
 #
 # The ROMs of the components on modem_b come from its file system
@@ -158,32 +145,10 @@ proc cpu_placer_node { } {
 proc phone_rom_route { }      { return "    + service ROM | + child fs_rom\n" }
 
 #
-# One CPU per role, so that the path from a touch to the panel never waits
-# for the modem: 0-3 are Cortex-A55, 4, 5 Cortex-A78, 6, 7 Cortex-X1. On
-# base-hw a thread stays on the CPU it was created on, which is the first
-# CPU of its component's affinity: each component gets one.
-#
-#   0  services: platform, pins, storage, fs_rom, report_rom, telephony,
-#      pixel_audio (no affinity, see its start node)
-#   1  pixel_modem (by its start node, 'modem_stack.inc')
-#   2  the modem's daemons (modem_orchestrator and its children)
-#   3  rild_modem, android_prop, the daemons' file systems, the audio policy
-#   4  input: touch, keys, event_filter, nitpicker, the lock screen
-#   5  display: the panel, the window manager, its helpers, the fonts
-#   6  the shell and the keyboard
-#   7  the apps
-#
-
-#
 # No touch and no key for 30 s: the panel off, the phone locked
 #
 proc phone_lock_idle { } { return " | idle_s: 30" }
 
-proc phone_affinity { role } {
-	set cpu [dict get { services 0 modem 2 modem_services 3 audio 3
-	                    input 4 display 5 shell 6 apps 7 } $role]
-	return "  + affinity | xpos: $cpu | width: 1 | height: 1\n"
-}
 proc phone_file      { name } { return "+ child fs_rom | label: $name" }
 
 source [genode_dir]/repos/muesli/run/gui_pixel.inc
@@ -195,7 +160,7 @@ build [concat {core init lib/ld timer} [gui_build] [phone_targets] \
               [modem_stack_targets] {server/fs_rom driver/audio/pixel
                                       server/record_play_mixer app/audio_control}]
 
-if {$cpu_placer} { build { app/cpu_placer } }
+build { app/cpu_placer }
 if {$rpc_count ne ""} { build { app/trace_rpc_count trace/policy/rpc_name } }
 if {$timing} { build { test/phone_timing } }
 
@@ -320,8 +285,7 @@ proc start_nodes { text } {
 	return $nodes
 }
 
-proc from_modem_b { node role } {
-	regsub {^(\n?\+ start [^\n]*\n)} $node "\\1[phone_affinity $role]" node
+proc from_modem_b { node } {
 	set one_line "  + route | + any-service | + parent"
 	if {[string first $one_line $node] >= 0} {
 		return [string map [list $one_line \
@@ -336,10 +300,15 @@ set stack [start_nodes [modem_stack_start_nodes $fw_version $ril_log_level \
 set modem_drivers ""
 foreach name { vfs_fw pixel_modem } { append modem_drivers [dict get $stack $name] }
 
+# pixel_modem without the CPU of its own of modem_stack.inc: cpu_placer places it
+set pin "  . on a CPU of its own: with the daemons on the same CPU, rild's first\n  . requests timed out while shared_modem_platform configured the CP\n  + affinity | xpos: 1 | width: 1 | height: 1\n"
+if {[string first $pin $modem_drivers] < 0} {
+	puts stderr "Error: the CPU of pixel_modem was not found"; exit 1 }
+set modem_drivers [string map [list $pin ""] $modem_drivers]
+
 set modem_daemons ""
 foreach name { vfs efs android_prop modem_orchestrator rild_modem } {
-	set role [expr {$name eq "modem_orchestrator" ? "modem" : "modem_services"}]
-	append modem_daemons [from_modem_b [dict get $stack $name] $role] }
+	append modem_daemons [from_modem_b [dict get $stack $name]] }
 
 set modem_daemons [string map [list \
 	"+ start rild_modem | caps: 300 | ram: 16M" \
@@ -379,32 +348,25 @@ set drivers [string map [list \
 if {[string first "+ child report_rom" $drivers] < 0} {
 	puts stderr "Error: the panel's config route was not set"; exit 1 }
 
-# the clocks of the CPU clusters from the platform driver (CPU_PLACER=yes)
-if {$cpu_placer} {
-	set start  [string first "\n+ start platform " $drivers]
-	set config [string first "\n  + config | rtc: yes\n" $drivers $start]
-	set route  [string first "\n  + route\n" $drivers $start]
-	set next   [string first "\n+ start " $drivers [expr $start + 1]]
-	if {$start < 0 || $config < 0 || $route < 0 || ($next >= 0 && $route > $next)} {
-		puts stderr "Error: the platform driver's cpufreq was not set"; exit 1 }
-	set at [expr $route + [string length "\n  + route\n"]]
-	set drivers [string cat [string range $drivers 0 [expr $at - 1]] \
-		"    + service ROM    | label: cpufreq_request | + child report_rom\n" \
-		"    + service Report | + child report_rom\n" \
-		[string range $drivers $at end]]
-	set at [expr $config + [string length "\n  + config | rtc: yes"]]
-	set drivers [string cat [string range $drivers 0 [expr $at - 1]] \
-		" | cpufreq: yes" [expr {$cpufreq_stats ? " | cpufreq_stats: yes" : ""}] \
-		[string range $drivers $at end]]
-}
-
-# the drivers of input and of the panel on their CPUs
-foreach { name role } { event_filter input ft3658_touch input gs201_keys input exynos_fb display } {
-	if {![regsub "(\n\\+ start $name\[^\n\]*\n)" $drivers "\\1[phone_affinity $role]" drivers]} {
-		puts stderr "Error: no start node '$name' to place"; exit 1 } }
+# the clocks of the CPU clusters from the platform driver, for cpu_placer
+set start  [string first "\n+ start platform " $drivers]
+set config [string first "\n  + config | rtc: yes\n" $drivers $start]
+set route  [string first "\n  + route\n" $drivers $start]
+set next   [string first "\n+ start " $drivers [expr $start + 1]]
+if {$start < 0 || $config < 0 || $route < 0 || ($next >= 0 && $route > $next)} {
+	puts stderr "Error: the platform driver's cpufreq was not set"; exit 1 }
+set at [expr $route + [string length "\n  + route\n"]]
+set drivers [string cat [string range $drivers 0 [expr $at - 1]] \
+	"    + service ROM    | label: cpufreq_request | + child report_rom\n" \
+	"    + service Report | + child report_rom\n" \
+	[string range $drivers $at end]]
+set at [expr $config + [string length "\n  + config | rtc: yes"]]
+set drivers [string cat [string range $drivers 0 [expr $at - 1]] \
+	" | cpufreq: yes" [expr {$cpufreq_stats ? " | cpufreq_stats: yes" : ""}] \
+	[string range $drivers $at end]]
 
 set config_head [phone_config_head]
-if {($cpu_placer || $rpc_count ne "") && ![regsub {(\n  \+ service IO_MEM)} $config_head "\\1\n  + service TRACE" config_head]} {
+if {![regsub {(\n  \+ service IO_MEM)} $config_head "\\1\n  + service TRACE" config_head]} {
 	puts stderr "Error: TRACE was not added to the parent's services"; exit 1 }
 
 set phone_config [string cat $config_head$drivers {
@@ -471,7 +433,7 @@ set phone_config [string cat $config_head$drivers {
     + any-service         | + parent
 
 + start mixer | ram: 2M
-} [phone_affinity audio] {  . nothing plays yet: the driver's sessions stay empty, its playback PCM
+  . nothing plays yet: the driver's sessions stay empty, its playback PCM
   . closed
   + binary record_play_mixer
   + provides
@@ -491,7 +453,7 @@ set phone_config [string cat $config_head$drivers {
     + any-service    | + parent
 
 + start audio_control | ram: 2M
-} [phone_affinity audio] {  + config | amp_mode: asp | asp_gain: 6
+  + config | amp_mode: asp | asp_gain: 6
   + route
     + service ROM | label: call_state    | + child report_rom
     + service ROM | label: audio_request | + child report_rom
