@@ -7,6 +7,10 @@
 # policies of the drivers named, of
 #
 #   exynos_fb ft3658_touch gs201_keys exynos_ufs pixel_modem pixel_audio
+#   gs201_i2c exynos_usb_gadget
+#
+# 'gs201_i2c' is the bus of the PMIC's Type-C controller (hsi2c13), which
+# the USB gadget driver 'exynos_usb_gadget' asks for the cable.
 #
 # The platform driver also serves the clock of the PMIC as Rtc service.
 #
@@ -20,6 +24,8 @@ set pixel_devices {
 	exynos_ufs   { ufs }
 	pixel_modem  { pcie0 sysmmu_hsi1 cp_shmem }
 	pixel_audio  { gsa s2mpu_gsa aoc aoc_mbox0 aoc_mbox1 aoc_mbox2 spi7 }
+	gs201_i2c    { hsi2c13 }
+	exynos_usb_gadget { usb usb_phy }
 }
 
 set pixel_gpio_banks {
@@ -28,6 +34,7 @@ set pixel_gpio_banks {
 	gs201_keys   { gpio_alive gpio_far_alive }
 	pixel_modem  { gpio_alive gpio_far_alive gpio_hsi1 }
 	pixel_audio  { gpio_far_alive gpio_peric0 gpio_peric1 }
+	gs201_i2c    { gpio_peric1 }
 }
 
 #
@@ -71,6 +78,9 @@ set pixel_pins {
     + out    amp_r_reset | bank: gpp25 | index: 2 | default: no
     + in     amp_l_int   | bank: gpa6  | index: 3 | irq: high
     + in     amp_r_int   | bank: gpa8  | index: 6 | irq: high
+	} gs201_i2c {
+    + select hsi2c13_scl | bank: gpp25 | index: 0 | function: 2
+    + select hsi2c13_sda | bank: gpp25 | index: 1 | function: 2
 	}
 }
 

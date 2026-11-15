@@ -28,7 +28,7 @@ build [concat {core init lib/ld timer} [gui_build] {
 
 create_boot_directory
 
-install_config [subst {
+install_config [gui_config [subst {
 config
 + parent-provides
   + service ROM
@@ -72,7 +72,7 @@ config
     + service Report
     + service ROM
   + config | verbose: yes
-
+[gui_report_policies]
 + start fonts | caps: 300 | ram: 16M
   + binary vfs
   + provides | + service File_system
@@ -88,9 +88,9 @@ config
     + default-policy | root: /font
 
 + start lock | caps: 400 | ram: 64M
-  + config | pin: 1234 | width: [screen_width] | height: [screen_height] | lock_key: [power_key]
+  + config | pin: 1234 | width: [screen_width] | height: [screen_height] | lock_key: [power_key][gui_lock_attr]
   + route
-    + service File_system | label_prefix: font -> | + child fonts
+[gui_lock_route]    + service File_system | label_prefix: font -> | + child fonts
     + service Gui                                 | + child nitpicker
     + service Report                              | + child report_rom
     + any-service
@@ -105,7 +105,7 @@ config
       + parent
       + any-child
 -
-}]
+}]]
 
 set fd [open [run_dir]/genode/focus w]
 puts $fd "focus | label: lock ->\n-"

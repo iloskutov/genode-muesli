@@ -45,8 +45,10 @@
 # CPU_PLACER_PLACEMENT_MS (its placement period, default 100),
 # CPUFREQ_STATS (default no: the platform driver logs its clock changes),
 # RPC_COUNT (profiling: "all" or a label prefix, trace_rpc_count logs the
-# RPCs of those threads every second), LOG_RING (default no: the LOG of the
-# shell, the apps and the modem stack goes to log_ring, not to the UART).
+# RPCs of those threads every second), ADB_LOG (default yes: the log goes to
+# 'adb logcat', only the errors to the UART, see adb_log.inc; ADB_LOG=no for
+# all of it on the UART), LOG_UART (default no: with ADB, every line to the
+# UART as well).
 #
 # CPUs: every component starts on the CPU of its role (see
 # 'phone_affinity'). With CPU_PLACER=yes, 'cpu_placer' of the base then
@@ -79,9 +81,6 @@ set cpufreq_stats [expr {[env_or CPUFREQ_STATS no] eq "yes"}]
 
 # profiling: count the RPCs of the threads with this label prefix ("all")
 set rpc_count [env_or RPC_COUNT ""]
-
-# the log of the chatty components to log_ring (RAM) instead of the UART
-set log_ring [expr {[env_or LOG_RING no] eq "yes"}]
 
 proc shell_rows { } {
 	return [join { "status_height: 96" "buttons_height: 160" "keyboard_height: 720"
@@ -185,42 +184,6 @@ build [concat {core init lib/ld timer} [gui_build] [phone_targets] \
 
 if {$cpu_placer} { build { app/cpu_placer } }
 if {$rpc_count ne ""} { build { app/trace_rpc_count trace/policy/rpc_name } }
-if {$log_ring} { build { server/log_ring } }
-
-#
-# Each line on the UART makes its writer and every other client of core's
-# LOG wait (about 9 ms per 100 bytes at 115200 baud), which keeps core's
-# entrypoint busy while the modem stack and the shell log much.
-#
-set log_ring_clients { faenschterli keyboard runtime modem_orchestrator pixel_modem }
-
-proc log_ring_node { } {
-	if {!$::log_ring} { return "" }
-	return {
-+ start log_ring | ram: 4M
-  + provides
-    + service LOG
-    + service Terminal
-  + config | uart: no | size: 2M
-  + route | + any-service | + parent
-} }
-
-proc route_log_to_ring { config } {
-	foreach name $::log_ring_clients {
-		set start [string first "\n+ start $name " $config]
-		if {$start < 0} {
-			puts stderr "Error: no start node '$name' for log_ring"; exit 1 }
-		set route [string first "\n  + route\n" $config $start]
-		set next  [string first "\n+ start " $config [expr $start + 1]]
-		if {$route < 0 || ($next >= 0 && $route > $next)} {
-			puts stderr "Error: no route of '$name' for log_ring"; exit 1 }
-		set at [expr $route + [string length "\n  + route\n"]]
-		set config [string cat [string range $config 0 [expr $at - 1]] \
-		                       "    + service LOG | + child log_ring\n" \
-		                       [string range $config $at end]]
-	}
-	return $config
-}
 
 proc rpc_count_node { } {
 	if {$::rpc_count eq ""} { return "" }
@@ -501,12 +464,10 @@ set phone_config [string cat $config_head$drivers {
     + service ROM    | + child fs_rom
     + service Report | + child report_rom
     + any-service    | + parent
-} [cpu_placer_node] [rpc_count_node] [log_ring_node] {-
+} [cpu_placer_node] [rpc_count_node] {-
 }]
 
-if {$log_ring} { set phone_config [route_log_to_ring $phone_config] }
-
-install_config $phone_config
+install_config [gui_config $phone_config]
 
 #
 # The base keeps the fonts of the lock screen; modem_b gets a copy of every

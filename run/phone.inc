@@ -210,7 +210,7 @@ proc phone_base_nodes { } {
     + policy | label: modem -> config                 | report: modem_link -> modem_config
     + policy | label: modem -> stub_control           | report: test -> stub_control
       . for a test that drives the modem stub, none in these scenarios
-[phone_report_policies]
+[phone_report_policies][gui_report_policies]
 + start focus | caps: 100 | ram: 2M
 [phone_affinity services]  . the keyboard focus of nitpicker: the lock screen while locked
   + binary rom_filter
@@ -245,9 +245,9 @@ proc phone_base_nodes { } {
 
 + start lock | caps: 400 | ram: 64M
 [phone_affinity input]  + config | pin: 1234 | width: [screen_width] | height: [screen_height] | lock_key: [power_key]
-           | notifications: yes[phone_lock_idle]
+           | notifications: yes[phone_lock_idle][gui_lock_attr]
   + route
-    + service ROM | label: touch         | + child report_rom
+[gui_lock_route]    + service ROM | label: touch         | + child report_rom
     + service ROM | label: keystate      | + child report_rom
     + service ROM | label: notifications | + child report_rom
     + service ROM | label: call_state    | + child report_rom

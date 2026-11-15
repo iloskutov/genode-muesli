@@ -33,6 +33,16 @@ proc gui_drivers { } {
 
 proc gui_install_files { } { }
 
+#
+# The debugging access of the board (gui_pixel.inc: adb), none here: the
+# attribute and route of the lock screen, report_rom's policies, and the
+# whole config adapted
+#
+proc gui_lock_attr       { } { return "" }
+proc gui_lock_route      { } { return "" }
+proc gui_report_policies { } { return "" }
+proc gui_config { config } { return $config }
+
 proc screen_width    { } { return 540 }
 proc screen_height   { } { return 1200 }
 proc power_key       { } { return KEY_F12 }

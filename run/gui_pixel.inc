@@ -6,20 +6,21 @@
 # (pixel_board.inc); the platform driver also serves the clock of the PMIC
 # as Rtc service. The
 # touchscreen and the keys are merged by 'event_filter' into nitpicker's
-# Event service, the panel captures nitpicker.
+# Event service, the panel captures nitpicker. The log goes to 'adb logcat',
+# only the errors to the UART (adb_log.inc, ADB_LOG=no for the UART).
 #
 # The scenario puts the procs below into its build list and its config.
 #
 
 proc gui_build { } {
-	return {
+	return [concat {
 		driver/platform/gs201
 		driver/pin/gs201
 		driver/framebuffer/exynos
 		driver/touch/ft3658
 		driver/keys/gs201
 		server/event_filter
-	}
+	} [adb_log_build]]
 }
 
 
@@ -38,6 +39,7 @@ proc gui_affinity_space { } {
 
 
 source [genode_dir]/repos/muesli/run/pixel_board.inc
+source [genode_dir]/repos/muesli/run/adb_log.inc
 
 #
 # The drivers of the board in the scenario, the GUI's at least: a scenario
@@ -45,6 +47,8 @@ source [genode_dir]/repos/muesli/run/pixel_board.inc
 #
 if {![info exists pixel_drivers]} {
 	set pixel_drivers { exynos_fb ft3658_touch gs201_keys } }
+
+lappend pixel_drivers {*}[adb_log_drivers]
 
 
 proc gui_drivers { } {
@@ -98,14 +102,20 @@ proc gui_drivers { } {
     + service IRQ       | + child gs201_pio
     + service Event     | + child event_filter | label: keys
     + any-service       | + parent
-}]
+} [adb_log_nodes]]
 }
 
 
 proc gui_install_files { } {
 	copy_file [file join [repository_contains board/google_pixel7/devices] \
 	                     board google_pixel7 devices] [run_dir]/genode/devices
+	adb_log_install_files
 }
+
+proc gui_lock_attr       { } { return [adb_lock_attr] }
+proc gui_lock_route      { } { return [adb_lock_route] }
+proc gui_report_policies { } { return [adb_report_policies] }
+proc gui_config { config } { return [adb_config $config] }
 
 
 proc screen_width    { } { return 1080 }
