@@ -442,8 +442,8 @@ proc phone_files { dir } {
 	set fd [open $dir/catalog w]
 	puts $fd {catalog
 + app phone    | title: Phone    | binary: phone    | ram: 64M | caps: 300 | color: #43a047
-+ app messages | title: Messages | binary: messages | ram: 64M | caps: 300 | color: #1e88e5
-+ app contacts | title: Contacts | binary: contacts | ram: 64M | caps: 300 | color: #fb8c00
++ app messages | title: Messages | binary: messages_app | ram: 64M | caps: 300 | color: #1e88e5
++ app contacts | title: Contacts | binary: contacts_app | ram: 64M | caps: 300 | color: #fb8c00
 -}
 	close $fd
 
