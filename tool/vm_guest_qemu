@@ -25,6 +25,8 @@ DEVICES = {
 	'gpu_2d': ['-device', 'virtio-gpu-device'],
 	'rtc':    [],
 	'gpu_virgl': ['-device', 'virtio-gpu-gl-device'],
+	'snd_tone':  ['-audiodev', 'wav,id=snd0,path=@OUT@/snd_tone.wav',
+	              '-device', 'virtio-sound-device,audiodev=snd0'],
 }
 
 # Qemu's virgl renders with the host's GL, through a GL display
@@ -62,7 +64,7 @@ def main(args):
 	cmd = ['qemu-system-aarch64', *machine, '-m', '256', '-nographic',
 	       '-display', display, '-serial', 'stdio', '-monitor', 'none',
 	       '-global', 'virtio-mmio.force-legacy=false',
-	       *DEVICES[test], '-qmp', 'unix:' + qmp + ',server=on,wait=off',
+	       *[d.replace('@OUT@', out_dir) for d in DEVICES[test]], '-qmp', 'unix:' + qmp + ',server=on,wait=off',
 	       '-kernel', os.path.join(out_dir, 'vm_guest_' + test)]
 
 	qemu = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, errors='replace')
@@ -79,8 +81,17 @@ def main(args):
 			                         *SCREEN.get(test, [])]).returncode
 		if line == 'vm_guest: done' or time.time() > deadline:
 			break
-	qemu.terminate()
-	qemu.wait()
+	# the guest powers off after 'done': Qemu then completes its files
+	try:
+		qemu.wait(timeout=10)
+	except subprocess.TimeoutExpired:
+		qemu.terminate()
+		qemu.wait()
+
+	# the sound of snd_tone in Qemu's wav file
+	if test == 'snd_tone' and passed:
+		screen = subprocess.run([os.path.join(tool_dir, 'vm_guest_wav'),
+		                         os.path.join(out_dir, 'snd_tone.wav')]).returncode
 
 	ok = passed and screen in (None, 0)
 	print('vm_guest_qemu ' + test + (': PASS' if ok else ': FAIL'))

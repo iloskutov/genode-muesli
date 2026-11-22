@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+#
+# \brief  The tone of the guest 'snd_tone' in a wav file of Qemu
+# \author Ivan Loskutov
+# \date   2026-11-18
+#
+# SPDX-License-Identifier: MIT
+#
+#   vm_guest_wav <file.wav>
+#
+# Prints the duration of the sound, the frequency of the square wave by its
+# sign changes, and its peak, and "vm_guest_wav: PASS" for 0.8...1.2 s of
+# 950...1050 Hz on both channels.
+#
+
+import struct
+import sys
+
+# Qemu's wav backend leaves the sizes of the RIFF and data chunks at 0:
+# 16-bit PCM from the fmt chunk, data to the end of the file
+raw = open(sys.argv[1], 'rb').read()
+if raw[0:4] != b'RIFF' or raw[8:12] != b'WAVE' or raw[12:16] != b'fmt ':
+	sys.exit('vm_guest_wav: not a wav file')
+fmt_size = struct.unpack_from('<I', raw, 16)[0]
+_, ch, rate, _, _, bits = struct.unpack_from('<HHIIHH', raw, 20)
+off = 20 + fmt_size
+if bits != 16 or raw[off:off + 4] != b'data':
+	sys.exit('vm_guest_wav: no 16-bit PCM data')
+pcm = raw[off + 8:]
+data = memoryview(pcm[:len(pcm) // 2 * 2]).cast('h')
+
+ok = True
+for c in range(ch):
+	s = data[c::ch]
+	nz = [i for i, v in enumerate(s) if v != 0]
+	dur = (nz[-1] - nz[0] + 1) / rate if nz else 0
+	flips = sum(1 for a, b in zip(s, s[1:]) if a and b and (a > 0) != (b > 0))
+	hz = flips / 2 / dur if dur else 0
+	peak = max((abs(v) for v in s), default=0)
+	print(f'vm_guest_wav: channel {c}: {dur:.3f} s, {hz:.0f} Hz, peak {peak}')
+	ok = ok and 0.8 <= dur <= 1.2 and 950 <= hz <= 1050
+
+print('vm_guest_wav:', 'PASS' if ok else 'FAIL')
+sys.exit(0 if ok else 1)

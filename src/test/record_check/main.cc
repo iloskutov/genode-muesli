@@ -1,0 +1,126 @@
+/*
+ * \brief  Check the tone of the VMM's test guest 'snd_tone' behind the mixer
+ * \author Ivan Loskutov
+ * \date   2026-11-18
+ *
+ * Records "left" and "right" in periods of 480 samples every 10 ms. Once a
+ * sound (samples above 0.05) ended, it logs its duration, the cycles of
+ * each channel (by sign changes), the frequency these give, and the peak.
+ * "record_check: PASS" for 950...1050 cycles on both channels within 0.7 to
+ * 1.3 s (the 1000 cycles of the guest's 1 s at 1 kHz), else "FAIL".
+ *
+ * The cycles, not the frequency, are checked: the mixer converts the
+ * sample rates by the timing it observes of its clients, under the two
+ * levels of emulation the recorder got the second of sound in about 0.85 s
+ * (2026-11-18), the sound content was complete.
+ */
+
+/*
+ * SPDX-License-Identifier: MIT
+ */
+
+#include <base/component.h>
+#include <base/log.h>
+#include <record_session/connection.h>
+#include <timer_session/connection.h>
+
+namespace Record_check {
+	using namespace Genode;
+	struct Channel;
+	struct Main;
+}
+
+
+struct Record_check::Channel
+{
+	unsigned flips  { 0 };
+	float    last   { 0 };
+	float    peak   { 0 };
+
+	void add(float v)
+	{
+		float const a = v < 0 ? -v : v;
+		if (a > peak) peak = a;
+		if (a < 0.05f) return;
+		if (last != 0 && (last > 0) != (v > 0)) flips++;
+		last = v;
+	}
+
+	unsigned cycles()        const { return flips / 2; }
+	unsigned hz(unsigned ms) const { return ms ? flips * 1000 / 2 / ms : 0; }
+};
+
+
+struct Record_check::Main
+{
+	enum { FRAMES = 480, SILENCE_MS = 300 };
+
+	Env &_env;
+
+	Record::Connection _left  { _env, "left"  };
+	Record::Connection _right { _env, "right" };
+
+	Timer::Connection _timer { _env };
+
+	Signal_handler<Main> _period_handler { _env.ep(), *this, &Main::_period };
+
+	Channel  _ch[2] { };
+	uint64_t _first_ms { 0 }, _last_ms { 0 };  /* of the loud periods */
+	bool     _sound { false }, _done { false };
+	unsigned _periods { 0 };  /* loud ones */
+
+	static bool _loud(float const *s, unsigned n)
+	{
+		for (unsigned i = 0; i < n; i++)
+			if (s[i] > 0.05f || s[i] < -0.05f) return true;
+		return false;
+	}
+
+	void _period()
+	{
+		if (_done) return;
+
+		using Samples_ptr = Record::Connection::Samples_ptr;
+		Record::Num_samples const n { FRAMES };
+
+		bool loud = false;
+		_left.record(n,
+			[&] (Record::Time_window const tw, Samples_ptr const &left) {
+				loud = _loud(left.start, left.num_samples);
+				if (loud || _sound)
+					for (unsigned i = 0; i < left.num_samples; i++) _ch[0].add(left.start[i]);
+				_right.record_at(tw, n, [&] (Samples_ptr const &right) {
+					if (loud || _sound)
+						for (unsigned i = 0; i < right.num_samples; i++) _ch[1].add(right.start[i]);
+				});
+			},
+			[&] { });
+
+		uint64_t const now = _timer.elapsed_ms();
+		if (loud) {
+			if (!_sound) { _sound = true; _first_ms = now - 10; }
+			_periods++;
+			_last_ms = now;
+			return;
+		}
+		if (!_sound || now - _last_ms < SILENCE_MS) return;
+
+		_done = true;
+		unsigned const ms = (unsigned)(_last_ms - _first_ms);
+		log("record_check: ", ms, " ms of sound in ", _periods, " periods, cycles left ",
+		    _ch[0].cycles(), " right ", _ch[1].cycles(), " (", _ch[0].hz(ms), " Hz), peak ",
+		    (unsigned)(_ch[0].peak * 1000), "/1000");
+		auto ok_cycles = [] (Channel const &c) { return c.cycles() >= 950 && c.cycles() <= 1050; };
+		bool const ok = ms >= 700 && ms <= 1300 && ok_cycles(_ch[0]) && ok_cycles(_ch[1]);
+		log("record_check: ", ok ? "PASS" : "FAIL");
+	}
+
+	Main(Env &env) : _env(env)
+	{
+		_timer.sigh(_period_handler);
+		_timer.trigger_periodic(10*1000);
+	}
+};
+
+
+void Component::construct(Genode::Env &env) { static Record_check::Main main(env); }
