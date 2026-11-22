@@ -45,6 +45,10 @@ build: app/lock
 # archives of pkg/muesli in the image, the depot keeps the released ones
 build: init lib/sandbox lib/libc
 
+# depot_remove of the pixel7 branch: removes only the version of a pkg
+# or archive asked for, not the others beside it
+build: app/depot_remove
+
 # the shell's binaries and libraries as boot modules
 import: src/bash-minimal src/coreutils src/vim-minimal
 import: src/ncurses src/libc src/posix src/vfs_pipe src/vfs_lwip

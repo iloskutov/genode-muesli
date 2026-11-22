@@ -86,6 +86,11 @@
 #                   idle with its volume
 #   storage_reformat  lf partitions format store --yes: "formatted store";
 #                   lf partitions use store: storage: store, the file gone
+#   store_full      (with the pubkey) the provider mueslitest on the store,
+#                   a file pushed until the store is full (320 MiB, the push
+#                   fails: "storage full?"): the install of
+#                   muesli_hello fails, "the storage in use is full", nothing of it is
+#                   installed; with the file removed it installs
 #
 # The host's adb must hold the key that the image trusts (the run script
 # installs ~/.android/adbkey.pub as the boot module adb_keys).
@@ -501,6 +506,37 @@ if [ $used = yes ]; then
 	else
 		fail storage_reformat "exit $rc, '$out', used: $used, /data: '$gone'"
 	fi
+fi
+
+[ -n "$pubkey" ] && [ $used = yes ] || exit $failures
+
+# larger than the store (the partition of run/mueslios_qemu, 256 MiB)
+filler=$(mktemp)
+head -c $((320 * 1024 * 1024)) /dev/zero > "$filler"
+ok=yes
+out=$(dev push "$pubkey" /data/mueslitest.pubkey 2>&1) || ok="push key: '$out'"
+out=$(dev shell lf depot add mueslitest http://10.0.2.2:8580 --pubkey /data/mueslitest.pubkey 2>&1) || ok="$ok, add: '$out'"
+out=$(secs=180 dev shell lf depot sync mueslitest 2>&1) || ok="$ok, sync: '$out'"
+pushed=$(secs=900 dev push "$filler" /data/filler.bin 2>&1); rc_push=$?   # fails once full
+rm -f "$filler"
+listing=$(dev shell ls -l /data 2>&1)
+full=$(secs=600 dev shell lf depot install mueslitest/pkg/muesli_hello 2>&1); rc_full=$?
+list=$(dev shell lf depot list mueslitest 2>&1)
+log=$(dev shell lf log -n 40 2>&1)
+dev shell rm /data/filler.bin > /dev/null 2>&1
+out=$(secs=600 dev shell lf depot install mueslitest/pkg/muesli_hello 2>&1); rc=$?
+if [ "$ok" = yes ] && [ $rc_push -ne 0 ] && grep -q "storage full" <<< "$pushed" &&
+   [ $rc_full -ne 0 ] && grep -q "storage in use is full" <<< "$full" &&
+   ! grep -q "muesli_hello .*\[installed\]" <<< "$list" &&
+   [ $rc -eq 0 ] && grep -q "installed muesli_hello" <<< "$out"; then
+	pass store_full
+	echo "INFO   push to a full store: $pushed"
+	echo "INFO   install on a full store: $full"
+else
+	fail store_full "$ok, full: exit $rc_full '$full', list '$list', after: exit $rc '$out'"
+	echo "INFO   push: $pushed"
+	echo "INFO   /data: $listing"
+	echo "INFO   log: $log"
 fi
 
 exit $failures

@@ -44,6 +44,11 @@
 #   stop      kill the server
 #   tamper    flip a byte in the published pkg archive (the .sig stays)
 #   untamper  restore it
+#   index v1|v2
+#             publish the index of 'mueslitest' anew with muesli_hello in
+#             its first (as 'build' does) or its second version
+#             ('<version>-v2'): the update of an installed pkg ('lf depot
+#             sync' shows the new version)
 #
 # Everything generated (key, public dir, pid file, server log) lives under
 # build/arm_v8a/var/mueslios_depot, the archives in <genode>/depot/mueslitest.
@@ -245,18 +250,7 @@ cmd_build()
 
 	gen_second_version
 
-	# index in the grammar of repos/gems/run/sculpt/index
-	mkdir -p "$depot_dir/$user/index"
-	cat > "$depot_dir/$user/index/$version" <<-EOF
-	index
-	+ supports | arch: arm_v8a
-
-	+ index Tests
-	  + pkg | path: $user/pkg/muesli_hello/$(pkg_version muesli_hello) | info: MüesliOS test package
-	  + pkg | path: $user/pkg/muesli_fs/$(pkg_version muesli_fs) | info: MüesliOS test file system
-	  + pkg | path: $user/pkg/muesli_bundle/$(pkg_version muesli_bundle) | info: MüesliOS test nested pkg
-	-
-	EOF
+	write_test_index "$(pkg_version muesli_hello)"
 
 	# the pkgs of the phone, exported by Goa
 	local goa_pkg goa_paths=""
@@ -296,7 +290,7 @@ cmd_build()
 		echo "$guest_url" > "$rep_dir/sculpt/depot/$test_user/download"
 	done
 	local repositories
-	repositories="$rep_dir $(find "$genode_dir/repos" -follow -mindepth 1 -maxdepth 1 -type d | tr '\n' ' ')"
+	repositories=$(repositories)
 
 	#
 	# The versions of the phone's archives stay the same while they are
@@ -318,6 +312,54 @@ cmd_build()
 	gpgconf --kill gpg-agent
 
 	echo "published to $public_dir, pubkey $pubkey"
+}
+
+
+# the extra repository of the test users first (see 'build')
+repositories()
+{
+	echo "$var_dir/rep $(find "$genode_dir/repos" -follow -mindepth 1 -maxdepth 1 -type d | tr '\n' ' ')"
+}
+
+
+# write_test_index <version of muesli_hello>: the index of 'mueslitest' in
+# the grammar of repos/gems/run/sculpt/index
+write_test_index()
+{
+	mkdir -p "$depot_dir/$user/index"
+	cat > "$depot_dir/$user/index/$version" <<-EOF
+	index
+	+ supports | arch: arm_v8a
+
+	+ index Tests
+	  + pkg | path: $user/pkg/muesli_hello/$1 | info: MüesliOS test package
+	  + pkg | path: $user/pkg/muesli_fs/$(pkg_version muesli_fs) | info: MüesliOS test file system
+	  + pkg | path: $user/pkg/muesli_bundle/$(pkg_version muesli_bundle) | info: MüesliOS test nested pkg
+	-
+	EOF
+}
+
+
+cmd_index()
+{
+	local hello
+	case "${1:-}" in
+	v1) hello=$(pkg_version muesli_hello) ;;
+	v2) hello=$(second_version) ;;
+	*)  die "usage: mueslios_depot index v1|v2" ;;
+	esac
+	[ -d "$var_dir/rep" ] || die "nothing built, run 'build' first"
+
+	write_test_index "$hello"
+
+	# the publish tool keeps a published archive: the index goes first
+	rm -f "$public_dir/$user/index/$version.xz" "$public_dir/$user/index/$version.xz.sig"
+	make -C "$genode_dir" -f tool/depot/publish XZ_THREADS=0 \
+	     PUBLIC_DIR="$public_dir" REPOSITORIES="$(repositories)" \
+	     "$user/index/$version"
+	gpgconf --kill gpg-agent
+
+	echo "published the index of $user with muesli_hello $hello"
 }
 
 
@@ -388,5 +430,6 @@ serve)    cmd_serve    ;;
 stop)     cmd_stop     ;;
 tamper)   cmd_tamper   ;;
 untamper) cmd_untamper ;;
-*)        echo "usage: $0 fetch|build|serve|stop|tamper|untamper" >&2; exit 2 ;;
+index)    cmd_index "${2:-}" ;;
+*)        echo "usage: $0 fetch|build|serve|stop|tamper|untamper|index v1|v2" >&2; exit 2 ;;
 esac
