@@ -1,0 +1,495 @@
+#!/usr/bin/env python3
+#
+# \brief  The proprietary files of a phone as one bundle, made on the PC
+# \author Ivan Loskutov
+# \date   2026-11-20
+#
+# SPDX-License-Identifier: MIT
+#
+# All knowledge of Android
+# stays here, the phone ('lf proprietary import <bundle>') checks and copies.
+#
+#   proprietary_bundle build <factory zip> [--recipe <file>] [--out <file>]
+#
+#     <factory zip>: a factory image of Google, as downloaded
+#     (panther-<build>-factory-<hash>.zip), nothing else: its build is the
+#     one the recipe names as tested or not. The ext4 images of system,
+#     system_ext and vendor are unpacked by 'debugfs', APEXes from
+#     /system/apex/<name>.(c)apex (ext4 payloads) on demand.
+#
+#   proprietary_bundle check <bundle>
+#
+#     The checks the phone does: the manifest and every file's hash.
+#
+# The recipe (default sculpt/proprietary/google_pixel7) names roots, not
+# every file; the libraries come from the closure of the ELF files by their
+# DT_NEEDED entries, resolved as Android's linker does: a vendor object in
+# the vendor directories first, then system and the runtime APEX. A path
+# that is a symlink (bionic in /system/lib64 points into the APEX) is
+# stored as a file with the content of its target. Recipe lines:
+#
+#   device  <ro.product.vendor.device>
+#   tested  <ro.vendor.build.fingerprint the recipe was tested with>
+#   bad     <ro.vendor.build.fingerprint known not to work>
+#   init    <path>      an init file; the executables of its services are roots
+#   file    <path>      a file (shell glob), ELF: with its closure
+#   tree    <path>      a directory with everything in it
+#   prop    <name>      a property naming a library (vendor.rild.libpath)
+#   by_hand <path>      not in the bundle, pushed by hand (listed)
+#   rules   <path> <init file>...
+#                       the rules of modem_orchestrator at <path> of the
+#                       bundle, made by repos/pixel/tool/rc_to_rules from
+#                       the init files (which the recipe names as 'init')
+#   voice_tuning <path> <parameter file>
+#                       the voice tuning of a call in the directory <path>
+#                       of the bundle, made by
+#                       repos/pixel/tool/voice_tuning_from_vendor from the
+#                       vendor's parameter file (/vendor/etc/aoc/HANDSET.dat)
+#
+# The bundle is an uncompressed tar, first entry 'MANIFEST':
+#
+#   format 1
+#   device panther
+#   vendor_fingerprint <...>
+#   system_fingerprint <...>
+#   recipe google_pixel7 <sha256 of the recipe>
+#   tested yes|no
+#   by_hand <path>
+#   file <sha256> <size> <mode> <path>
+#
+# then the files at their paths on the phone without the leading '/'
+# ('vendor/bin/cbd', 'system/lib64/libc.so'). Proprietary: never commit or
+# publish a bundle.
+#
+
+import argparse, fnmatch, hashlib, io, os, subprocess, sys, tarfile
+import tempfile, zipfile
+
+FORMAT = 1
+
+VENDOR_DIRS = [ '/vendor/lib64/hw', '/vendor/lib64', '/odm/lib64' ]
+SYSTEM_DIRS = [ '/system/lib64', '/system_ext/lib64',
+                '/apex/com.android.runtime/lib64/bionic',
+                '/apex/com.android.runtime/lib64' ]
+
+
+def fail(msg):
+	print('Error: ' + msg, file=sys.stderr)
+	sys.exit(1)
+
+
+def readelf():
+	tool = os.environ.get('READELF')
+	if tool:
+		return tool
+	genode = '/usr/local/genode/tool/current/bin/genode-aarch64-readelf'
+	return genode if os.path.exists(genode) else 'readelf'
+
+
+def needed(path):
+	with open(path, 'rb') as f:
+		if f.read(4) != b'\x7fELF':
+			return []
+	r = subprocess.run([readelf(), '-d', path], capture_output=True, text=True)
+	return [ l.split('[', 1)[1].split(']', 1)[0]
+	         for l in r.stdout.splitlines() if '(NEEDED)' in l and '[' in l ]
+
+
+def plain_path(path):
+	return path.startswith('/') and os.path.normpath(path) == path
+
+
+#
+# The input: the phone's file systems from a factory image
+#
+
+# the images with files of the bundle, and where they are mounted
+IMAGES = [ ('system.img', ''), ('system_ext.img', 'system_ext'),
+           ('vendor.img', 'vendor') ]
+
+
+class Factory:
+
+	def __init__(self, zip_path, tmp):
+		self.root = os.path.join(tmp, 'root')
+		self.tmp  = tmp
+		self.apex = {}   # name: directory of an APEX unpacked here
+
+		print('unpacking ' + os.path.basename(zip_path))
+		try:
+			outer = zipfile.ZipFile(zip_path)
+		except (OSError, zipfile.BadZipFile) as e:
+			fail(f'{zip_path}: {e}')
+		inner = [ n for n in outer.namelist()
+		          if fnmatch.fnmatch(os.path.basename(n), 'image-*.zip') ]
+		if len(inner) != 1:
+			fail(zip_path + ': not a factory image (no image-*.zip in it)')
+		images = zipfile.ZipFile(outer.extract(inner[0], tmp))
+		for name, mount in IMAGES:
+			if name not in images.namelist():
+				fail(f'{zip_path}: no {name}')
+			img = images.extract(name, tmp)
+			with open(img, 'rb') as f:
+				f.seek(1024 + 0x38)
+				if f.read(2) != b'\x53\xef':
+					fail(name + ': not ext4 (erofs needs erofs-utils)')
+			self._rdump(img, os.path.join(self.root, mount))
+			os.remove(img)
+		os.remove(images.filename)
+
+		self.props = {}
+		for part in ('system', 'system_ext', 'vendor'):
+			for name in ('build.prop', 'etc/build.prop'):
+				self._read_props(os.path.join(self.root, part, name))
+
+	def _rdump(self, img, dst):
+		os.makedirs(dst, exist_ok=True)
+		r = subprocess.run(['debugfs', '-R', 'rdump / ' + dst, img],
+		                   capture_output=True, text=True)
+		# not root: the owners stay ours, anything else is an error
+		errors = [ l for l in r.stderr.splitlines()
+		           if ('rdump:' in l or 'dump_file:' in l)
+		           and 'while changing ownership' not in l ]
+		if r.returncode or errors:
+			fail('debugfs on ' + os.path.basename(img) + ': ' + '\n'.join(errors))
+
+	def _read_props(self, path):
+		if not os.path.isfile(path):
+			return
+		for line in open(path, errors='replace'):
+			line = line.strip()
+			if line and not line.startswith('#') and '=' in line:
+				k, v = line.split('=', 1)
+				self.props.setdefault(k.strip(), v.strip())
+
+	def prop(self, name):
+		return self.props.get(name, '')
+
+	def local(self, path, depth=0):
+		"""the host path of the phone's 'path', symlinks resolved against the
+		phone's root, APEXes unpacked on demand"""
+		if depth > 16:
+			return None
+		parts, cur = path.strip('/').split('/'), ''
+		for i, p in enumerate(parts):
+			cur += '/' + p
+			if cur.startswith('/apex/') and cur.count('/') == 2:
+				self._unpack_apex(p)
+			host = self._host(cur)
+			if os.path.islink(host):
+				target = os.readlink(host)
+				if not target.startswith('/'):
+					target = os.path.normpath(os.path.join(os.path.dirname(cur), target))
+				rest = '/'.join(parts[i + 1:])
+				return self.local(target + ('/' + rest if rest else ''), depth + 1)
+		host = self._host(cur)
+		return host if os.path.exists(host) else None
+
+	def _host(self, cur):
+		"""an APEX unpacked here stands for '/apex/<name>'"""
+		if cur.startswith('/apex/'):
+			name = cur.split('/')[2]
+			if name in self.apex:
+				return self.apex[name] + cur[len('/apex/' + name):]
+		return self.root + cur
+
+	def _unpack_apex(self, name):
+		if name in self.apex or os.path.exists(os.path.join(self.root, 'apex', name)):
+			return
+		unpacked = os.path.join(self.tmp, 'apex', name)
+		if not os.path.exists(unpacked):
+			src = None
+			for ext in ('.apex', '.capex'):
+				for d in ('system/apex', 'system_ext/apex', 'vendor/apex'):
+					p = os.path.join(self.root, d, name + ext)
+					if os.path.isfile(p):
+						src = p
+			if not src:
+				return
+			print('  unpacking ' + os.path.relpath(src, self.root))
+			zf = zipfile.ZipFile(src)
+			if 'original_apex' in zf.namelist():      # compressed APEX
+				zf = zipfile.ZipFile(io.BytesIO(zf.read('original_apex')))
+			img = os.path.join(self.tmp, 'apex', name + '.img')
+			os.makedirs(os.path.dirname(img), exist_ok=True)
+			with open(img, 'wb') as f:
+				f.write(zf.read('apex_payload.img'))
+			with open(img, 'rb') as f:
+				f.seek(1024 + 0x38)
+				if f.read(2) != b'\x53\xef':
+					fail(src + ': payload is not ext4 (erofs needs erofs-utils)')
+			self._rdump(img, unpacked)
+		self.apex[name] = unpacked
+
+	def glob(self, pattern):
+		d = os.path.dirname(pattern)
+		host = self.local(d)
+		if not host or not os.path.isdir(host):
+			return []
+		return sorted(d + '/' + n for n in os.listdir(host)
+		              if fnmatch.fnmatch(n, os.path.basename(pattern)))
+
+	def is_dir(self, path):
+		h = self.local(path)
+		return bool(h) and os.path.isdir(h)
+
+	def files_below(self, path):
+		h, out = self.local(path), []
+		for d, dirs, files in os.walk(h):
+			for f in files:
+				out.append(path + '/' + os.path.relpath(os.path.join(d, f), h))
+		return sorted(out)
+
+	def fetch(self, path):
+		h = self.local(path)
+		return h if h and os.path.isfile(h) else None
+
+
+#
+# The recipe and the closure
+#
+
+def read_recipe(path):
+	r = { 'device': None, 'tested': [], 'bad': [], 'init': [], 'file': [],
+	      'tree': [], 'prop': [], 'by_hand': [], 'rules': [],
+	      'voice_tuning': [] }
+	for n, line in enumerate(open(path), 1):
+		w = line.split('#', 1)[0].split()
+		if not w:
+			continue
+		if w[0] == 'rules' and len(w) >= 3:
+			r['rules'].append((w[1].lstrip('/'), w[2:]))
+			continue
+		if w[0] == 'voice_tuning' and len(w) == 3:
+			r['voice_tuning'].append((w[1].lstrip('/'), w[2]))
+			continue
+		if w[0] not in r or w[0] in ('rules', 'voice_tuning') or len(w) != 2:
+			fail(f'{path}:{n}: bad line')
+		if w[0] == 'device':
+			r['device'] = w[1]
+		else:
+			r[w[0]].append(w[1])
+	if not r['device']:
+		fail(path + ': no device line')
+	return r
+
+
+def services(local):
+	result = []
+	for line in open(local, errors='replace'):
+		w = line.split()
+		if len(w) >= 3 and w[0] == 'service' and plain_path(w[2]):
+			result.append(w[2])
+	return result
+
+
+def collect(src, recipe):
+	"""{ phone path: host path } of the bundle, and what is missing"""
+	files, missing, todo = {}, [], []
+
+	def add(path, closure):
+		local = src.fetch(path)
+		if not local:
+			missing.append(path)
+			return
+		if path not in files:
+			files[path] = local
+			if closure:
+				todo.append(path)
+
+	for p in recipe['init']:
+		add(p, False)
+		if p in files:
+			todo.extend(services(files[p]))
+	for pattern in recipe['file']:
+		paths = src.glob(pattern)
+		if not paths:
+			missing.append(pattern)
+		for p in paths:
+			add(p, True)
+	for d in recipe['tree']:
+		if not src.is_dir(d):
+			missing.append(d)
+			continue
+		for p in src.files_below(d):
+			add(p, False)
+	for name in recipe['prop']:
+		value = src.prop(name)
+		if '/' not in value:   # a library name, as the linker finds it
+			value = next((d + '/' + value for d in VENDOR_DIRS
+			              if value and src.fetch(d + '/' + value)), '')
+		if plain_path(value):
+			todo.append(value)
+		else:
+			missing.append('property ' + name)
+
+	done = set()
+	while todo:
+		path = todo.pop()
+		if path in done:
+			continue
+		done.add(path)
+		add(path, False)
+		if path not in files:
+			continue
+		vendor = path.startswith('/vendor/') or path.startswith('/odm/')
+		dirs   = (VENDOR_DIRS if vendor else []) + SYSTEM_DIRS
+		for lib in needed(files[path]):
+			found = next((d + '/' + lib for d in dirs
+			              if '/' not in lib and src.fetch(d + '/' + lib)), None)
+			if found:
+				todo.append(found)
+			else:
+				missing.append(lib + ' (needed by ' + path + ')')
+	return files, sorted(set(missing))
+
+
+def sha256(path):
+	h = hashlib.sha256()
+	with open(path, 'rb') as f:
+		for chunk in iter(lambda: f.read(1 << 20), b''):
+			h.update(chunk)
+	return h.hexdigest()
+
+
+def write_bundle(out, lines, entries):
+	"""the tar with MANIFEST first; 'entries' [(path in the bundle, local
+	file)]; it appears complete or not at all"""
+	lines = list(lines)
+	modes = {}
+	for name, local in entries:
+		modes[name] = 0o755 if os.access(local, os.X_OK) else 0o644
+		lines.append(f'file {sha256(local)} {os.path.getsize(local)} '
+		             f'{modes[name]:o} {name}')
+	manifest = ('\n'.join(lines) + '\n').encode()
+
+	def info(name, size, mode):
+		ti = tarfile.TarInfo(name)
+		ti.size, ti.mode, ti.mtime = size, mode, 0
+		return ti
+
+	tmp_out = out + '.tmp'
+	with tarfile.open(tmp_out, 'w', format=tarfile.USTAR_FORMAT) as tar:
+		tar.addfile(info('MANIFEST', len(manifest), 0o644), io.BytesIO(manifest))
+		for name, local in entries:
+			with open(local, 'rb') as f:
+				tar.addfile(info(name, os.path.getsize(local), modes[name]), f)
+	os.replace(tmp_out, out)
+
+
+def cmd_build(a):
+	recipe_path = a.recipe or os.path.join(os.path.dirname(os.path.realpath(__file__)),
+	                                       '../sculpt/proprietary/google_pixel7')
+	recipe = read_recipe(recipe_path)
+
+	with tempfile.TemporaryDirectory() as tmp:
+		src = Factory(a.factory, tmp)
+
+		device = src.prop('ro.product.vendor.device') or src.prop('ro.product.device')
+		vendor_fp = src.prop('ro.vendor.build.fingerprint') or 'unknown'
+		system_fp = (src.prop('ro.system.build.fingerprint')
+		             or src.prop('ro.build.fingerprint') or 'unknown')
+		if device != recipe['device']:
+			fail(f"input is device '{device}', the recipe is for '{recipe['device']}'")
+		if vendor_fp in recipe['bad'] and not a.force:
+			fail(vendor_fp + ': known not to work (--force to bundle it anyway)')
+		tested = vendor_fp in recipe['tested']
+
+		print('collecting')
+		files, missing = collect(src, recipe)
+		if missing:
+			for m in missing:
+				print('missing: ' + m, file=sys.stderr)
+			if not a.force:
+				fail(f'{len(missing)} missing (--force to bundle without them)')
+
+		with open(recipe_path, 'rb') as f:
+			recipe_hash = hashlib.sha256(f.read()).hexdigest()
+
+		lines = [ f'format {FORMAT}', f'device {device}',
+		          f'vendor_fingerprint {vendor_fp}', f'system_fingerprint {system_fp}',
+		          f'recipe {os.path.basename(recipe_path)} {recipe_hash}',
+		          f'tested {"yes" if tested else "no"}' ]
+		lines += [ 'by_hand ' + p for p in recipe['by_hand'] ]
+		entries = [ (path.lstrip('/'), files[path]) for path in sorted(files) ]
+
+		rc_to_rules = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+		                           '../../pixel/tool/rc_to_rules')
+		for n, (rules, rcs) in enumerate(recipe['rules']):
+			absent = [ rc for rc in rcs if rc not in files ]
+			if absent:
+				fail('rules ' + rules + ': not in the bundle: ' + ' '.join(absent))
+			local = os.path.join(tmp, f'rules.{n}')
+			r = subprocess.run([ sys.executable, '-I', rc_to_rules, '-o', local ]
+			                   + [ files[rc] for rc in rcs ],
+			                   capture_output=True, text=True)
+			if r.returncode:
+				fail('rc_to_rules: ' + r.stderr.strip())
+			entries.append((rules, local))
+
+		voice_tuning = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+		                            '../../pixel/tool/voice_tuning_from_vendor')
+		for n, (path, dat) in enumerate(recipe['voice_tuning']):
+			local_dat = src.fetch(dat)
+			if not local_dat:
+				fail('voice_tuning ' + path + ': no ' + dat)
+			out_dir = os.path.join(tmp, f'voice_tuning.{n}')
+			r = subprocess.run([ sys.executable, '-I', voice_tuning, local_dat, out_dir ],
+			                   capture_output=True, text=True)
+			if r.returncode:
+				fail('voice_tuning_from_vendor: ' + r.stderr.strip())
+			for name in sorted(os.listdir(out_dir)):
+				entries.append((path + '/' + name, os.path.join(out_dir, name)))
+		entries.sort()
+
+		out = a.out or f'{device}-{vendor_fp.split("/")[3] if vendor_fp.count("/") >= 4 else "unknown"}.mpb'
+		write_bundle(out, lines, entries)
+
+	size = os.path.getsize(out)
+	print(f'{out}: {len(entries)} files, {size / 1e6:.1f} MB, '
+	      f'{"tested" if tested else "UNTESTED"} build {vendor_fp}')
+
+
+def cmd_check(a):
+	with tarfile.open(a.bundle) as tar:
+		members = tar.getmembers()
+		if not members or members[0].name != 'MANIFEST':
+			fail('first entry is not MANIFEST')
+		manifest = tar.extractfile(members[0]).read().decode()
+		want = {}
+		for line in manifest.splitlines():
+			w = line.split(' ')
+			if w[0] == 'format' and w[1] != str(FORMAT):
+				fail('format ' + w[1])
+			if w[0] == 'file':
+				want[w[4]] = (w[1], int(w[2]))
+		bad = 0
+		for m in members[1:]:
+			if m.name not in want:
+				print('not in the manifest: ' + m.name); bad += 1; continue
+			h, size = want.pop(m.name)
+			if m.size != size or hashlib.sha256(tar.extractfile(m).read()).hexdigest() != h:
+				print('wrong: ' + m.name); bad += 1
+		for name in want:
+			print('absent: ' + name); bad += 1
+	print(manifest.split('\nfile ', 1)[0])
+	print(f'{len(members) - 1} files, ' + ('OK' if not bad else f'{bad} errors'))
+	sys.exit(1 if bad else 0)
+
+
+def main():
+	ap  = argparse.ArgumentParser()
+	sub = ap.add_subparsers(dest='cmd', required=True)
+	b = sub.add_parser('build')
+	b.add_argument('factory')
+	b.add_argument('--recipe')
+	b.add_argument('--out')
+	b.add_argument('--force', action='store_true')
+	c = sub.add_parser('check')
+	c.add_argument('bundle')
+	a = ap.parse_args()
+	{ 'build': cmd_build, 'check': cmd_check }[a.cmd](a)
+
+
+if __name__ == '__main__':
+	main()
