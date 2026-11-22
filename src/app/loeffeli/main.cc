@@ -27,6 +27,7 @@
 #include <profiles.h>
 #include <wifi.h>
 #include <network.h>
+#include <lock.h>
 
 namespace Loeffeli {
 
@@ -69,6 +70,9 @@ namespace Loeffeli {
 		{ "network", Network::synopsis,
 		  "the wired network driver (on Qemu the second card): switch it\n      on or off, the uplink's IPv4 address",
 		  Network::command },
+		{ "lock", Lock::synopsis,
+		  "the PIN of the lock screen: whether it is the image's, set it",
+		  Lock::command },
 	};
 
 	static void print_help(FILE *out)
