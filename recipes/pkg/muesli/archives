@@ -12,6 +12,7 @@ _/src/libc
 _/src/posix
 _/src/ncurses
 _/src/bash-minimal
+_/src/coreutils-minimal
 _/src/vim-minimal
 _/src/vfs
 _/src/vfs_import

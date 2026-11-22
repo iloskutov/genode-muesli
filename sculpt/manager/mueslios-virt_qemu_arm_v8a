@@ -1,2 +1,3 @@
-config
+config | block_server: extent_block
++ partition store | format: yes
 -

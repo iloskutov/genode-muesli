@@ -4,4 +4,5 @@ config
 + policy | label_prefix: fb       | info: yes | + device gpu0
 + policy | label_prefix: keyboard | info: yes | + device input0
 + policy | label_prefix: touch    | info: yes | + device input2
++ policy | label_prefix: block    | info: yes | + device block0
 -

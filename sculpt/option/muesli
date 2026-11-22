@@ -108,10 +108,12 @@ option
   . the headless manager: /model
   . rw, /report ro; the alias default_fs_rw (to ram_fs or to the file
   . system of the used partition) is in Chacheli's option
-  . /model/option/managed
+  . /model/option/managed; its probes 'probe -> <P>' go to the block
+  . server of the partitions, whose policy makes them read-only
   + connect
     + fs model  | + child model  | identity: rw
     + fs report | + child report
     + report    | + child report
+    + block     | + child extent_block
     + rom       | + parent
 -

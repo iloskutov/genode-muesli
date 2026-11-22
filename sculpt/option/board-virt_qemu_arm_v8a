@@ -65,4 +65,39 @@ option
     + dma      | + child platform
     + event    | + child event_filter | label: touch
     + rom      | + parent
+
++ child block | binary: virtio_mmio_block | ram: 4M | caps: 150 | priority: driver
+  . the disk: Qemu's virtio-blk with a GPT with 'userdata', set up by
+  . run/mueslios_qemu
+  + provides | + block
+  + config
+    + policy | label_prefix: part_block | device: vda | writeable: yes
+  + connect
+    + platform | + child platform
+    + dma      | + child platform
+    + rom      | + parent
+
++ child part_block | binary: part_block | ram: 10M | caps: 120 | priority: driver
+  . 'userdata' (1) to extent_block only
+  + provides | + block
+  + config
+    + report | partitions: yes
+    + policy | label_prefix: extent_block | partition: 1 | writeable: yes
+  + connect
+    + block  | + child block
+    + report | + child report
+    + rom    | + parent
+
++ child extent_block | binary: extent_block | ram: 8M | caps: 150 | priority: driver
+  . Müesli's store: the reservation file that Android pinned in its
+  . userdata, served to Chacheli's
+  . probes read-only, to the format and file-system children writeable
+  + provides | + block
+  + config | partition: userdata
+    + policy | label_prefix: chacheli | writeable: no
+    + default-policy | writeable: yes
+  + connect
+    + block  | + child part_block
+    + report | + child report
+    + rom    | + parent
 -

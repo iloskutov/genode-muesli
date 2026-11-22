@@ -17,6 +17,12 @@
 # tool/mueslios_check runs against 127.0.0.1:6555 (and Qemu's QMP socket for
 # the panel) and the run fails unless all its checks pass.
 #
+# The disk (virtio-blk, 4 KiB blocks, made anew at every run with the
+# host's sfdisk): a GPT with 'userdata' (1), in it the reservation file as
+# Android leaves it (tool/extent_header store-image).
+# part_block and extent_block serve it as the partition 'store' of
+# Chacheli; the last checks format it and use it.
+#
 # The depot checks use the signed test depot of tool/mueslios_depot (depot
 # user 'mueslitest'): it is built if its index is missing, and served on
 # the PC's 127.0.0.1:8580 (http://10.0.2.2:8580 for nic1) during the run;
@@ -118,6 +124,17 @@ append qemu_args " -qmp unix:$qmp_socket,server=on,wait=off"
 append qemu_args " -netdev user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:6555-:5555"
 append qemu_args " -netdev user,id=net1"
 append qemu_args " -device virtio-net-device,bus=virtio-mmio-bus.4,netdev=net1"
+
+#
+# The disk: 'userdata' (256 MiB) with the file in it
+#
+set disk var/run/mueslios_qemu.disk
+exec rm -f $disk
+exec truncate -s [expr {(256 + 65536 + 64) * 4096}] $disk
+exec sfdisk --quiet --sector-size 4096 $disk << "label: gpt\nfirst-lba: 6\nstart=256, size=65536, name=\"userdata\"\n"
+exec [genode_dir]/repos/muesli/tool/extent_header store-image $disk --at 256
+append qemu_args " -drive id=disk,file=$disk,format=raw,if=none"
+append qemu_args " -device virtio-blk-device,drive=disk,logical_block_size=4096,physical_block_size=4096"
 
 set depot_tool   [genode_dir]/repos/muesli/tool/mueslios_depot
 set depot_public [genode_dir]/build/arm_v8a/var/mueslios_depot/public/mueslitest

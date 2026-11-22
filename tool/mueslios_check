@@ -72,6 +72,21 @@
 #   app_uninstall  lf depot uninstall phone: gone from the catalog and from
 #                  /model/option/apps
 #
+# The storage: the store of
+# extent_block, the reservation file in the disk's userdata, last because
+# using it restarts adb:
+#
+#   storage_found   lf partitions: store, no file system, idle; storage: ram
+#   storage_format  lf partitions format store --yes: "formatted store",
+#                   the store holds the ext4 volume "MUESLI"
+#   storage_use     lf partitions use store; once adb is back: storage:
+#                   store, a file written to /data is read back
+#   storage_leave   lf partitions format store --yes is refused ("in use:
+#                   store"); lf partitions use ram: storage: ram, the store
+#                   idle with its volume
+#   storage_reformat  lf partitions format store --yes: "formatted store";
+#                   lf partitions use store: storage: store, the file gone
+#
 # The host's adb must hold the key that the image trusts (the run script
 # installs ~/.android/adbkey.pub as the boot module adb_keys).
 #
@@ -418,6 +433,74 @@ if [ $rc -eq 0 ] && grep -q "uninstalled phone" <<< "$out" &&
 	pass app_uninstall
 else
 	fail app_uninstall "exit $rc, '$out'"
+fi
+
+#
+# The storage, last: using it restarts the clients of default_fs_rw (adb)
+#
+out=$(dev shell lf partitions 2>&1)
+if grep -qE "^store +#1 +[0-9.]+M +none +idle$" <<< "$out" && grep -q "^storage: ram$" <<< "$out"; then
+	pass storage_found
+else
+	fail storage_found "'$out'"
+fi
+
+out=$(secs=900 dev shell lf partitions format store --yes 2>&1); rc=$?
+parts=$(dev shell lf partitions 2>&1)
+if [ $rc -eq 0 ] && grep -q "formatted store" <<< "$out" &&
+   grep -qE '^store +#1 +[0-9.]+M +ext4 "MUESLI" +idle$' <<< "$parts"; then
+	pass storage_format
+else
+	fail storage_format "exit $rc, '$out', '$parts'"
+fi
+
+# lf partitions use <name>; once adb is back: parts (lf partitions),
+# switched ("yes" if the storage is <name>)
+use_storage() {
+	local out
+	out=$(dev shell lf partitions use "$1" 2>&1)
+	echo "INFO   lf partitions use $1: $out"
+	switched=no
+	for ((t = 0; t < 120; t += 5)); do
+		sleep 5
+		timeout 10 adb disconnect "$addr" >/dev/null 2>&1
+		connect > /dev/null || continue
+		parts=$(dev shell lf partitions 2>&1)
+		if grep -q "^storage: $1$" <<< "$parts"; then switched=yes; return; fi
+	done
+}
+
+use_storage store; used=$switched
+kept=""
+if [ $used = yes ]; then
+	dev shell "echo kept > /data/kept.txt" > /dev/null 2>&1
+	kept=$(dev shell cat /data/kept.txt 2>&1)
+fi
+if [ $used = yes ] && [ "$kept" = "kept" ]; then
+	pass storage_use
+else
+	fail storage_use "used: $used, /data/kept.txt: '$kept', '$parts'"
+fi
+
+if [ $used = yes ]; then
+	refused=$(secs=60 dev shell lf partitions format store --yes 2>&1); rc=$?
+	use_storage ram; left=$switched
+	if [ $rc -ne 0 ] && grep -q "in use: store" <<< "$refused" && [ $left = yes ] &&
+	   grep -qE '^store +#1 +[0-9.]+M +ext4 "MUESLI" +idle$' <<< "$parts"; then
+		pass storage_leave
+	else
+		fail storage_leave "format: exit $rc, '$refused', left: $left, '$parts'"
+	fi
+
+	out=$(secs=900 dev shell lf partitions format store --yes 2>&1); rc=$?
+	use_storage store; used=$switched
+	gone=$(dev shell ls /data 2>&1)
+	if [ $rc -eq 0 ] && grep -q "formatted store" <<< "$out" && [ $used = yes ] &&
+	   ! grep -q "kept.txt" <<< "$gone"; then
+		pass storage_reformat
+	else
+		fail storage_reformat "exit $rc, '$out', used: $used, /data: '$gone'"
+	fi
 fi
 
 exit $failures
