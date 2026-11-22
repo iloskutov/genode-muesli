@@ -39,7 +39,9 @@ option
     + rom         | + parent
 
 + child gs201_pio | binary: gs201_pio | ram: 2M | caps: 150 | priority: driver
-  . the pins of the drivers below (repos/muesli/run/pixel_board.inc)
+  . the pins of the drivers below (repos/muesli/run/pixel_board.inc) and of
+  . pixel_modem (option modem); an interrupt session of a pin is labeled by
+  . its GIC interrupt
   + provides
     + pin_state
     + pin_control
@@ -62,6 +64,19 @@ option
     + select pcie1_clkreq   | bank: gph2  | index: 1 | function: 2 | pull: up
     + in     wlan_dev_wake  | bank: gph2  | index: 5 | pull: down
     + in     wlan_host_wake | bank: gpa6  | index: 1 | pull: down
+    + out    pcie0_perst     | bank: gph0 | index: 0 | default: no
+    + select pcie0_clkreq    | bank: gph0 | index: 1 | function: 2 | pull: up
+    + out    ap2cp_wakeup    | bank: gph0 | index: 2 | default: no
+    + out    ap2cp_dump_noti | bank: gph0 | index: 3 | default: no
+    + out    ap2cp_ap_active | bank: gph1 | index: 1 | default: no
+    + out    ap2cp_cp_pwr    | bank: gph1 | index: 2 | default: no
+    + out    ap2cp_nreset    | bank: gph1 | index: 3 | default: no
+    + out    ap2cp_cp_wrst_n | bank: gph1 | index: 6 | default: no
+    + out    ap2cp_pm_wrst_n | bank: gpa0 | index: 3 | default: no
+    + in     cp2ap_cp_wrst_n | bank: gpa0 | index: 2 | pull: down | irq: edges
+    + in     cp2ap_ps_hold   | bank: gpa8 | index: 2 | pull: down
+    + in     cp2ap_wakeup    | bank: gpa8 | index: 3 | pull: down | irq: edges
+    + in     cp2ap_active    | bank: gpa8 | index: 4 | pull: down | irq: edges
     + policy | label: exynos_fb -> gpa7-1     | pin: panel_reset
     + policy | label: ft3658_touch -> gpp23-2 | pin: touch_reset
     + policy | label: ft3658_touch -> gpp20-3 | pin: spi0_cs
@@ -71,6 +86,21 @@ option
     + policy | label: gs201_keys -> vol_down  | pin: vol_down
     + policy | label: wifi -> gph2-0          | pin: pcie1_perst
     + policy | label: wifi -> gph2-4          | pin: wlan_reg_on
+    + policy | label: pixel_modem -> gph0-0   | pin: pcie0_perst
+    + policy | label: pixel_modem -> gph0-2   | pin: ap2cp_wakeup
+    + policy | label: pixel_modem -> gph0-3   | pin: ap2cp_dump_noti
+    + policy | label: pixel_modem -> gph1-1   | pin: ap2cp_ap_active
+    + policy | label: pixel_modem -> gph1-2   | pin: ap2cp_cp_pwr
+    + policy | label: pixel_modem -> gph1-3   | pin: ap2cp_nreset
+    + policy | label: pixel_modem -> gph1-6   | pin: ap2cp_cp_wrst_n
+    + policy | label: pixel_modem -> gpa0-3   | pin: ap2cp_pm_wrst_n
+    + policy | label: pixel_modem -> gpa0-2   | pin: cp2ap_cp_wrst_n
+    + policy | label: pixel_modem -> gpa8-2   | pin: cp2ap_ps_hold
+    + policy | label: pixel_modem -> gpa8-3   | pin: cp2ap_wakeup
+    + policy | label: pixel_modem -> gpa8-4   | pin: cp2ap_active
+    + policy | label: pixel_modem -> 34       | pin: cp2ap_cp_wrst_n
+    + policy | label: pixel_modem -> 91       | pin: cp2ap_wakeup
+    + policy | label: pixel_modem -> 92       | pin: cp2ap_active
   + connect
     + platform | + child platform
     + rom      | + parent
@@ -89,7 +119,8 @@ option
 + child part_block | binary: part_block | ram: 10M | caps: 120 | priority: driver
   . 'userdata' (31) to extent_block only; the partitions with the phone's
   . own data read-only to Chacheli's child 'phone_data' (lf phone_data):
-  . persist (1), efs (5), modem_userdata (7)
+  . persist (1), efs (5), modem_userdata (7); modem_a (19) read-only to
+  . the modem's firmware mount (option modem)
   + provides | + block
   + config
     + report | partitions: yes
@@ -97,6 +128,7 @@ option
     + policy | label: phone_data -> persist         | partition: 1  | writeable: no
     + policy | label: phone_data -> efs             | partition: 5  | writeable: no
     + policy | label: phone_data -> modem_userdata  | partition: 7  | writeable: no
+    + policy | label: modem_fw -> modem_a           | partition: 19 | writeable: no
   + connect
     + block  | + child exynos_ufs
     + report | + child report

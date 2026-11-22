@@ -1,0 +1,44 @@
+option
+
++ child pixel_modem | binary: pixel_modem | ram: 128M | caps: 1000 | priority: driver | managing_system: yes
+  . the modem's link (repos/pixel/src/driver/modem/pixel): its device
+  . nodes for the phone's own daemons of the pkg modem_stack, which boot
+  . the modem and talk to it (lf depot install .../pkg/modem_stack); each
+  . daemon may open the nodes of its policy, as in the phone demo
+  . (repos/pixel/run/modem_stack.inc 'modem_chardev_policies')
+  + provides | + android_chardev
+  + config
+    + policy | label_prefix: modem_stack -> modem_orchestrator -> cpboot-daemon
+      + node | prefix: umts_boot
+    + policy | label_prefix: modem_stack -> modem_orchestrator -> RFS-daemon
+      + node | name: umts_rfs0
+      + node | name: umts_boot0
+    + policy | label_prefix: modem_stack -> modem_orchestrator -> ril-daemon
+      + node | prefix: umts_
+      + node | prefix: oem_
+    + policy | label_prefix: modem_stack -> modem_orchestrator -> init.shared_modem_platform
+      + node | prefix: umts_
+      + node | prefix: oem_
+  + connect
+    + platform    | + child platform
+    + dma         | + child platform
+    + pin_state   | + child gs201_pio
+    + pin_control | + child gs201_pio
+    + irq         | + child gs201_pio
+    + rom dtb     | + parent | label: pixel_modem-google_pixel7.dtb
+    + rom         | + parent
+
++ child modem_fw | binary: vfs | ram: 40M | caps: 400 | priority: driver
+  . the modem's firmware partition modem_a (ext4), read-only: the version
+  . directory that images/default links to, from which cbd loads modem.bin
+  . and the other daemons read their configuration
+  + provides | + fs
+  + config
+    + vfs
+      + dir dev | + block | name: modem_a | label: modem_a
+      + dir fs  | + ext4 | block: /dev/modem_a | root: /images/default
+    + policy | label_prefix: modem_stack | root: /fs | writeable: no
+  + connect
+    + block | + child part_block
+    + rom   | + parent
+-

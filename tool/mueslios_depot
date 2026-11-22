@@ -85,7 +85,7 @@ board=${BOARD:-virt_qemu_arm_v8a}
 
 goa_dir=$(realpath "$genode_dir/../goa-packages")
 goa_user=iloskutov_pixel7
-goa_pkgs="faenschterli telephony phone messages contacts glmark2_26"
+goa_pkgs="faenschterli telephony telephony_modem phone messages contacts glmark2_26 android-launcher/modem_stack"
 
 goa_version() { cat "$goa_dir/$1/version"; }
 
@@ -255,7 +255,7 @@ cmd_build()
 	# the pkgs of the phone, exported by Goa
 	local goa_pkg goa_paths=""
 	for goa_pkg in $goa_pkgs; do
-		local path=$goa_user/pkg/$goa_pkg/$(goa_version $goa_pkg)
+		local path=$goa_user/pkg/${goa_pkg##*/}/$(goa_version $goa_pkg)
 		[ -d "$depot_dir/$path" ] ||
 			die "missing $depot_dir/$path, run 'goa export -C $goa_pkg' in $goa_dir"
 		goa_paths="$goa_paths $path"

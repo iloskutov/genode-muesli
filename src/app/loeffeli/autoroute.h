@@ -17,7 +17,10 @@
  *   event                  the GUI server 'gui'
  *   rom:catalog            'model', the catalog of the UI apps
  *   report, report:<name>  'report', the reports of the system
+ *   fs:modem_img           'modem_fw', the modem's firmware partition
+ *                          (option modem)
  *   fs, fs:<name>          'default_fs_rw', the file system in use
+ *   android_chardev        'pixel_modem', the modem's link (option modem)
  *   rtc                    'rtc', the RTC driver (on the Pixel the
  *                          platform driver provides an Rtc as well)
  *
@@ -25,7 +28,8 @@
  * single candidate, a question on a terminal, or a refusal.
  *
  * The servers 'gui', 'model', 'report', 'default_fs_rw' and 'rtc' are
- * those of the base image (options muesli, muesli_gui, managed, board).
+ * those of the base image (options muesli, muesli_gui, managed, board),
+ * 'modem_fw' and 'pixel_modem' those of the option modem.
  *
  * A route of the types below gives a pkg access to input, the screen's
  * content, or hardware: chosen by a rule, it is a permission that the
@@ -110,7 +114,9 @@ namespace Loeffeli::Autoroute {
 		if (type == "event")                       return server_is("gui");
 		if (type == "rom" && label == "catalog")   return server_is("model");
 		if (type == "report")                      return server_is("report");
+		if (type == "fs" && label == "modem_img")  return server_is("modem_fw");
 		if (type == "fs")                          return server_is("default_fs_rw");
+		if (type == "android_chardev")             return server_is("pixel_modem");
 		if (type == "rtc")                         return server_is("rtc");
 
 		return -1;
@@ -124,7 +130,7 @@ namespace Loeffeli::Autoroute {
 		static char const * const types[] = {
 			"event", "capture", "platform", "dma", "io_mem", "io_port", "irq",
 			"trace", "vm", "usb", "usb_host", "block", "pin_state",
-			"pin_control", "i2c" };
+			"pin_control", "i2c", "android_chardev" };
 
 		for (char const *t : types)
 			if (type == t)

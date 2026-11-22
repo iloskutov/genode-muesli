@@ -37,6 +37,14 @@ init /vendor/etc/init/init.modem.rc
 init /vendor/etc/init/init.shared_modem_platform_l.rc
 prop vendor.rild.libpath
 
+# the rules of modem_orchestrator, made from those init files
+rules modem/rules /vendor/etc/init/cbd.rc /vendor/etc/init/rild_exynos.rc /vendor/etc/init/rfsd.rc /vendor/etc/init/init.modem.rc /vendor/etc/init/init.shared_modem_platform_l.rc
+
+# the properties of the build, as Android's init loads them (android_prop)
+file /system/build.prop
+file /system_ext/etc/build.prop
+file /vendor/build.prop
+
 # libraries rild and its RIL library load at run time (dlopen)
 file /vendor/lib64/libsitril.so
 file /vendor/lib64/libgooglerilaudio.so

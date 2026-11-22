@@ -2,8 +2,13 @@ config | rtc: yes | cpufreq: yes
 + policy | label_prefix: gs201_pio | info: yes
   + device gpio_alive
   + device gpio_far_alive
+  + device gpio_hsi1
   + device gpio_hsi2
   + device gpio_peric1
++ policy | label_prefix: pixel_modem | info: yes
+  + device pcie0
+  + device sysmmu_hsi1
+  + device cp_shmem
 + policy | label_prefix: exynos_ufs | info: yes
   + device ufs
 + policy | label_prefix: adb -> gs201_i2c | info: yes
