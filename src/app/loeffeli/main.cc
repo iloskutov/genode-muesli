@@ -20,6 +20,7 @@
 #include <log.h>
 #include <adb.h>
 #include <status.h>
+#include <partitions.h>
 
 namespace Loeffeli {
 
@@ -44,6 +45,9 @@ namespace Loeffeli {
 		{ "status", Status::synopsis,
 		  "whether Chacheli answers, the storage in use",
 		  Status::command },
+		{ "partitions", Partitions::synopsis,
+		  "the known partitions: GPT entry, size, file system, state;\n      format one with an ext4 volume \"MUESLI\", use one as storage\n      or \"ram\" (leaves the one in use, e.g. to format it)",
+		  Partitions::command },
 	};
 
 	static void print_help(FILE *out)
