@@ -5,8 +5,11 @@ It reads files, directories and symbolic links, and refuses every change.
 
 ! + vfs | + ext4 | label: modem
 
-'label' is the label of the Block session, empty by default. There is one
-file system per component.
+'label' is the label of the Block session, empty by default. 'root' (the
+whole file system by default) shows a directory only; a symbolic link is
+resolved at the mount, e.g., 'root: /images/default' of the modem's
+firmware partition, which links its current version. There is one file
+system per component.
 
 lwext4 1.0.0 (port 'lwext4') carries two patches:
 

@@ -40,6 +40,53 @@ class Vfs_ext4::File_system : public Vfs::File_system
 
 		Allocator &_alloc;
 
+	public:
+
+		using Root = String<128>;
+
+	private:
+
+		using Lw_path = String<Vfs::MAX_PATH_LEN + Root::capacity()>;
+
+		/* the directory the plug-in shows ('root'), empty for the whole */
+		Root const _root;
+
+		/**
+		 * The path of lwext4 for the path 'path' of the plug-in
+		 */
+		Lw_path _lw(char const *path) const { return Lw_path(_root, path); }
+
+		/**
+		 * The directory of the config's 'root', a symbolic link resolved
+		 *
+		 * Android's firmware partition names its current version by the
+		 * link 'images/default' (relative, maybe with a trailing slash).
+		 */
+		static Root _resolved(Root const &root)
+		{
+			if (!root.valid() || root == "/")
+				return Root();
+
+			char target[128] { };
+			size_t n = 0;
+			if (ext4_readlink(root.string(), target, sizeof(target) - 1, &n) != EOK)
+				return root;
+
+			target[n] = 0;
+			while (n > 1 && target[n - 1] == '/') target[--n] = 0;
+			char const *t = target;
+			if (!strcmp(t, "./", 2)) t += 2;
+
+			if (t[0] == '/')
+				return Root(t);
+
+			/* relative to the link's directory */
+			char const *r = root.string();
+			size_t slash = 0;
+			for (size_t i = 0; r[i]; i++) if (r[i] == '/') slash = i;
+			return Root(Cstring(r, slash), "/", t);
+		}
+
 		struct Inode
 		{
 			Dirent_type type;
@@ -57,7 +104,7 @@ class Vfs_ext4::File_system : public Vfs::File_system
 			ext4_inode  inode { };
 			ext4_sblock *sb   = nullptr;
 
-			if (ext4_fill_raw_inode(path, &ino, &inode) != EOK
+			if (ext4_fill_raw_inode(_lw(path).string(), &ino, &inode) != EOK
 			 || ext4_get_sblock(MOUNT, &sb) != EOK)
 				return false;
 
@@ -186,8 +233,14 @@ class Vfs_ext4::File_system : public Vfs::File_system
 
 		File_system(Vfs::Env &env, Node const &config)
 		:
-			Vfs::File_system(Ident::from_node(config)), _alloc(env.alloc())
+			Vfs::File_system(Ident::from_node(config)), _alloc(env.alloc()),
+			_root(_resolved(config.attribute_value("root", Root())))
 		{ }
+
+		/**
+		 * Whether the config's 'root' is a directory of the file system
+		 */
+		bool root_valid() { return _type("/") == Dirent_type::DIRECTORY; }
 
 		/**
 		 * Register the Block session's device and mount it at "/"
@@ -230,7 +283,7 @@ class Vfs_ext4::File_system : public Vfs::File_system
 			catch (Out_of_ram)  { return Open_error::OUT_OF_RAM; }
 			catch (Out_of_caps) { return Open_error::OUT_OF_CAPS; }
 
-			if (ext4_fopen(&channel->_file, path, "rb") != EOK) {
+			if (ext4_fopen(&channel->_file, _lw(path).string(), "rb") != EOK) {
 				destroy(alloc, channel);
 				return Open_error::DENIED;
 			}
@@ -247,7 +300,7 @@ class Vfs_ext4::File_system : public Vfs::File_system
 			catch (Out_of_ram)  { return Opendir_error::OUT_OF_RAM; }
 			catch (Out_of_caps) { return Opendir_error::OUT_OF_CAPS; }
 
-			if (ext4_dir_open(&channel->_dir, path) != EOK) {
+			if (ext4_dir_open(&channel->_dir, _lw(path).string()) != EOK) {
 				destroy(alloc, channel);
 				return Opendir_error::DENIED;
 			}
@@ -272,7 +325,7 @@ class Vfs_ext4::File_system : public Vfs::File_system
 		unsigned num_dirent(char const *path) override
 		{
 			ext4_dir dir { };
-			if (ext4_dir_open(&dir, path) != EOK)
+			if (ext4_dir_open(&dir, _lw(path).string()) != EOK)
 				return 0;
 
 			unsigned n = 0;
@@ -305,7 +358,7 @@ class Vfs_ext4::File_system : public Vfs::File_system
 					return _type(partial.string()) == Dirent_type::SYMLINK; },
 				[&] (Path_elem const elem, auto const &partial) -> Follow_result {
 					size_t count = 0;
-					if (ext4_readlink(partial.string(), dst.start,
+					if (ext4_readlink(_lw(partial.string()).string(), dst.start,
 					                  dst.num_bytes - 1, &count) != EOK)
 						return Follow_error::DENIED;
 					dst.start[count] = 0;
@@ -329,7 +382,14 @@ extern "C" Genode::Vfs::File_system::Factory *vfs_file_system_factory(void)
 			if (!Fs::mount(env, config))
 				return Error::DENIED;
 
-			return { *this, { *new (env.alloc()) Fs(env, config) } };
+			Fs &fs = *new (env.alloc()) Fs(env, config);
+			if (!fs.root_valid()) {
+				error("ext4: root '", config.attribute_value("root", Fs::Root()),
+				      "' is no directory");
+				fs.destruct();
+				return Error::DENIED;
+			}
+			return { *this, { fs } };
 		}
 
 		void _free(Instance &instance) override { instance.fs.destruct(); }
