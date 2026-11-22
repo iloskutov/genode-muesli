@@ -18,6 +18,7 @@
 #include <args.h>
 #include <components.h>
 #include <log.h>
+#include <adb.h>
 
 namespace Loeffeli {
 
@@ -36,6 +37,9 @@ namespace Loeffeli {
 		{ "log", Log::synopsis,
 		  "the last lines (default 50) of the system log, -f follows it",
 		  Log::command },
+		{ "adb", Adb::synopsis,
+		  "adb over TCP: show, switch on or off",
+		  Adb::command },
 	};
 
 	static void print_help(FILE *out)
