@@ -71,11 +71,10 @@ proc vmm_guest_start { test devices routes {attrs ""} {ram 100M} } {
         + jitterentropy random
     + libc | stdout: /dev/log | stderr: /dev/log | rng: /dev/random
 } $devices {
-  + route
+  + route} $routes {
     + service Terminal | + child log_terminal
     + service Timer    | + child timer
     + service ROM      | label: mesa26_gpu.lib.so | + parent | label: mesa26_gpu-softpipe.lib.so
-} $routes {
     + any-service      | + parent
 }]
 }

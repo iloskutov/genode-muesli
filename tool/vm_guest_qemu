@@ -27,6 +27,8 @@ DEVICES = {
 	'gpu_virgl': ['-device', 'virtio-gpu-gl-device'],
 	'snd_tone':  ['-audiodev', 'wav,id=snd0,path=@OUT@/snd_tone.wav',
 	              '-device', 'virtio-sound-device,audiodev=snd0'],
+	'gnss_echo': ['-chardev', 'file,id=gnss,path=/dev/null,input-path=@TRACK@',
+	              '-device', 'virtio-serial-device', '-device', 'virtconsole,chardev=gnss'],
 }
 
 # Qemu's virgl renders with the host's GL, through a GL display
@@ -41,6 +43,7 @@ tool_dir  = os.path.dirname(os.path.realpath(__file__))
 genode    = os.path.realpath(os.path.join(tool_dir, '..', '..', '..'))
 src_dir   = os.path.join(genode, 'repos', 'muesli', 'src', 'test', 'vm_guest')
 out_dir   = os.path.join(genode, 'build', 'arm_v8a', 'var', 'vm_guest')
+track     = os.path.join(genode, 'repos', 'muesli', 'src', 'app', 'nmea_replay', 'track.nmea')
 
 
 def main(args):
@@ -64,7 +67,7 @@ def main(args):
 	cmd = ['qemu-system-aarch64', *machine, '-m', '256', '-nographic',
 	       '-display', display, '-serial', 'stdio', '-monitor', 'none',
 	       '-global', 'virtio-mmio.force-legacy=false',
-	       *[d.replace('@OUT@', out_dir) for d in DEVICES[test]], '-qmp', 'unix:' + qmp + ',server=on,wait=off',
+	       *[d.replace('@OUT@', out_dir).replace('@TRACK@', track) for d in DEVICES[test]], '-qmp', 'unix:' + qmp + ',server=on,wait=off',
 	       '-kernel', os.path.join(out_dir, 'vm_guest_' + test)]
 
 	qemu = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, errors='replace')

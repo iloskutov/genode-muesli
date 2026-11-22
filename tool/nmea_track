@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+#
+# \brief  A synthetic NMEA track for the GNSS feed of the VMM's guests
+# \author Ivan Loskutov
+# \date   2026-11-18
+#
+# SPDX-License-Identifier: MIT
+#
+#   nmea_track [<seconds>] > track.nmea
+#
+# A walk at 1.4 m/s from Bern's main station towards the Zytglogge, one
+# epoch per second: $GPGGA (fix, 8 satellites) and $GPRMC (valid, speed,
+# course), with their checksums. The first epoch is 2026-11-18 12:00:00 UTC.
+#
+
+import math
+import sys
+
+seconds = int(sys.argv[1]) if len(sys.argv) > 1 else 120
+
+lat0, lon0 = 46.94897, 7.43913      # Bern main station
+course = 95.0                       # east-southeast
+speed  = 1.4                        # m/s
+
+def nmea(body):
+	sum = 0
+	for c in body.encode():
+		sum ^= c
+	return f'${body}*{sum:02X}'
+
+def deg_min(value, is_lat):
+	hemi = ('N' if value >= 0 else 'S') if is_lat else ('E' if value >= 0 else 'W')
+	value = abs(value)
+	deg = int(value)
+	minutes = (value - deg) * 60
+	return (f'{deg:02d}{minutes:07.4f}' if is_lat else f'{deg:03d}{minutes:07.4f}'), hemi
+
+for t in range(seconds):
+	d = speed * t
+	lat = lat0 + d * math.cos(math.radians(course)) / 111320
+	lon = lon0 + d * math.sin(math.radians(course)) / (111320 * math.cos(math.radians(lat0)))
+	hh, mm, ss = 12, t // 60, t % 60
+	utc = f'{hh:02d}{mm:02d}{ss:02d}.00'
+	la, lah = deg_min(lat, True)
+	lo, loh = deg_min(lon, False)
+	print(nmea(f'GPGGA,{utc},{la},{lah},{lo},{loh},1,08,0.9,540.0,M,48.0,M,,'), end='\r\n')
+	knots = speed * 1.943844
+	print(nmea(f'GPRMC,{utc},A,{la},{lah},{lo},{loh},{knots:.2f},{course:.1f},181126,,,A'), end='\r\n')

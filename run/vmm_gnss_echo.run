@@ -1,0 +1,59 @@
+#
+# The VMM of goa-packages runs the bare-metal guest 'gnss_echo': nmea_replay
+# writes a synthetic track (tool/nmea_track) one epoch per second through
+# terminal_crosslink into the VMM's virtio console 'gnss', the guest checks
+# the sentences and waits for 3 fixes. The same image on Qemu (a
+# virtconsole reading the track file): tool/vm_guest_qemu gnss_echo
+#
+#   cd build/arm_v8a && make run/vmm_gnss_echo KERNEL=hw BOARD=virt_qemu_arm_v8a
+#
+
+assert {[have_spec arm_v8a]}
+
+source [genode_dir]/repos/muesli/run/vmm_guest.inc
+
+set test gnss_echo
+
+build [concat {core init lib/ld timer server/log_terminal server/terminal_crosslink
+               app/nmea_replay} [vmm_libs]]
+
+create_boot_directory
+vmm_guest_import
+
+install_config [string cat {
+config
++ parent-provides} [vmm_guest_parent_provides] {
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start log_terminal | ram: 2M
+  + provides | + service Terminal
+  + route | + any-service | + parent
+
++ start gnss_link
+  + binary terminal_crosslink
+  + provides | + service Terminal
+  + route | + any-service | + parent
+
++ start nmea_replay
+  + config | rom: track.nmea | period_ms: 1000
+  + route
+    + service Terminal | + child gnss_link
+    + service Timer    | + child timer
+    + any-service      | + parent
+} [vmm_guest_start $test {
+    + virtio_device gnss | type: console} {
+    + service Terminal | label: gnss | + child gnss_link}] {
+-}]
+
+vmm_guest_build $test
+file copy -force [genode_dir]/repos/muesli/src/app/nmea_replay/track.nmea bin/track.nmea
+build_boot_image [list {*}[build_artifacts] vm_guest_$test track.nmea]
+
+append qemu_args " -nographic"
+
+vmm_guest_check $test 120
