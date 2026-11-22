@@ -38,7 +38,17 @@
  * Without 'pin' nothing is to unlock: the screen starts and stays unlocked.
  * 'width' and 'height' are the size of the view until the GUI server reports
  * the size of the screen, which then counts; 'lock_key' is the key that
- * locks. The PIN consists of up to 15 digits.
+ * locks. The PIN consists of 4 to 8 digits; another one is refused (no lock
+ * for the config's, the former PIN stays for the ROM's).
+ *
+ * With 'pin_rom: yes' the PIN may also come from the ROM "pin" (MüesliOS:
+ * /model/child/lock, written by 'lf lock pin'), read anew whenever it
+ * changes; its 'pin' attribute replaces the config's, an empty ROM or one
+ * without a valid 'pin' leaves the config's:
+ *
+ *   lock | pin: 5678
+ *
+ * A new PIN counts from the next entry on; the screen stays as it is.
  *
  * With 'adb: yes', a host that asks the adb engine for access ("adb_request"
  * ROM, the engine's "auth_request") is asked about while unlocked, never
@@ -282,6 +292,43 @@ struct Lock::Main : Top_level_dialog
 
 	Pin _pin { };       /* the right PIN, empty: no lock */
 	Pin _entered { };   /* digits typed so far */
+	Pin _config_pin { };
+
+	enum { MIN_DIGITS = 4, MAX_DIGITS = 8 };
+
+	/* 4 to 8 digits */
+	static bool _valid(Pin const &pin)
+	{
+		size_t const n = pin.length() - 1;
+		if (n < MIN_DIGITS || n > MAX_DIGITS)
+			return false;
+		for (char const *c = pin.string(); *c; c++)
+			if (*c < '0' || *c > '9')
+				return false;
+		return true;
+	}
+
+	Constructible<Attached_rom_dataspace> _pin_rom { };
+
+	void _handle_pin_rom()
+	{
+		_pin_rom->update();
+		Pin const pin = _pin_rom->node().attribute_value("pin", Pin());
+		bool const valid = _valid(pin);
+		if (pin.length() > 1 && !valid)
+			error("the PIN of the ROM 'pin' is not 4 to 8 digits, the former "
+			      "PIN stays");
+		Pin const next = valid ? pin : _config_pin;
+		if (next != _pin) {
+			_pin     = next;
+			_entered = { };
+			log("PIN changed");
+			_refresh();
+		}
+	}
+
+	Signal_handler<Main> _pin_rom_handler {
+		_env.ep(), *this, &Main::_handle_pin_rom };
 
 	bool _locked = false;
 
@@ -607,13 +654,17 @@ struct Lock::Main : Top_level_dialog
 
 		_keys.input.sigh(_keys_handler);
 
-		for (char const *c = _pin.string(); *c; c++)
-			if (*c < '0' || *c > '9') {
-				error("the PIN has a character that is not a digit, "
-				      "it cannot be entered: no lock");
-				_pin = { };
-				break;
-			}
+		if (_pin.length() > 1 && !_valid(_pin)) {
+			error("the PIN is not 4 to 8 digits: no lock");
+			_pin = { };
+		}
+		_config_pin = _pin;
+
+		if (config.attribute_value("pin_rom", false)) {
+			_pin_rom.construct(_env, "pin");
+			_pin_rom->sigh(_pin_rom_handler);
+			_handle_pin_rom();
+		}
 
 		if (!_width || !_height)
 			warning("no 'width' and 'height': the screen is covered once "
