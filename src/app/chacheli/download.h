@@ -37,6 +37,12 @@
  * fs_tool has a deadline ('FS_TOOL_MS'): a hung one would keep its file
  * operations in progress and block every later index update.
  *
+ * An archive that left the depot (uninstall, clean) loses its downloaded
+ * copy in /public too ('remove_downloaded', with fs_tool and the chroots
+ * depot_rw and public_rw, also without a download): a later install
+ * downloads it anew, also an archive published again in the same version
+ * with another content, whose old copy would fail the signature check.
+ *
  * A pkg is downloaded with its archives as Sculpt's 'trigger_pkg_download'
  * does ('download', '+ archive | path | source: no' in /model/install).
  * The manager reports the state of each archive while it works and only
@@ -266,18 +272,19 @@ class Chacheli::Download : Noncopyable
 		void gen_children(Generator &g, bool storage_ready) const
 		{
 			bool const update = _update_running(storage_ready);
+			bool const files  = storage_ready && _file_operations.any_operation_in_progress();
 
 			auto chroot = [&] (Sculpt::Child_name const &name, Path const &path) {
 				g.node("child", [&] {
 					Sculpt::gen_chroot_child_content(g, name, path,
 					                                 Sculpt::WRITEABLE); }); };
 
-			if (update) {
+			if (update || files) {
 				chroot("depot_rw",  "/depot");
 				chroot("public_rw", "/public");
 			}
 
-			if (storage_ready && _file_operations.any_operation_in_progress())
+			if (files)
 				g.node("child", [&] {
 					Sculpt::gen_fs_tool_child_content(g, _fs_tool_version,
 					                                  _file_operations); });
@@ -340,6 +347,21 @@ class Chacheli::Download : Noncopyable
 			_download_queue.remove_inactive_downloads();
 			_index_updates.remove_inactive_updates();
 			_index_updates.add(path, Sculpt::Verify { true });
+			_arm_fs_tool();
+			_action.download_changed();
+		}
+
+		/**
+		 * Remove the downloaded copy of an archive that left the depot
+		 */
+		void remove_downloaded(Path const &archive)
+		{
+			_file_operations.remove_file(Path("/rw/public/", archive, ".tar.xz"));
+			_file_operations.remove_file(Path("/rw/public/", archive, ".tar.xz.sig"));
+
+			if (!_file_operations.any_operation_in_progress())
+				_file_operations.schedule_next_operations();
+
 			_arm_fs_tool();
 			_action.download_changed();
 		}

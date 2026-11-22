@@ -49,7 +49,9 @@
  * routes to /model/deploy, wait until it runs) install a pkg of the depot
  * ('install.h'). A UI app goes to the catalog /model/catalog instead, the
  * shell's report of the apps to run becomes the option /model/option/apps
- * ('apps.h').
+ * ('apps.h'). The request 'uninstall' removes a child from
+ * /model/deploy and, with Sculpt's depot_remove, its pkg from the depot,
+ * the request 'clean' every pkg no child uses ('uninstall.h').
  *
  * The binary includes sculpt_manager sources (Genode Labs, AGPL-3) and is
  * distributed under the AGPL-3 as a whole.
@@ -75,6 +77,7 @@
 #include <managed_option.h>
 #include <download.h>
 #include <install.h>
+#include <uninstall.h>
 #include <apps.h>
 
 namespace Chacheli {
@@ -158,7 +161,11 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 		DEFAULT_BOOT_S    = 30,       /* for the storage choice at boot */
 		DEFAULT_SYNC_S    = 120,      /* for an index or pkg download */
 		DEFAULT_DEPLOY_S  = 30,       /* for an installed child to start */
+		DEFAULT_REMOVE_S  = 60,       /* for depot_remove */
 	};
+
+	Uninstall _uninstall { _heap, _vfs, _timer, _requests, _managed, _apps,
+	                       _download, _last, REMOVE_MS };
 
 	/*
 	 * The running format
@@ -250,7 +257,7 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 	{
 		bool const job = _format_job.constructed() || _use_job.constructed()
 		              || _sync_job.constructed() || _install.busy()
-		              || !_storage_chosen;
+		              || _uninstall.busy() || !_storage_chosen;
 		_timer.trigger_periodic(job ? TICK_MS*1000 : 0);
 	}
 
@@ -298,6 +305,19 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 			return answer;
 		}
 
+		if (request.action == "uninstall" || request.action == "clean") {
+			Answer const refusal = _install_refusal();
+			if (refusal.state == State::FAILED)
+				return refusal;
+
+			uint64_t const timeout_s = _manager_value("remove_timeout_s", DEFAULT_REMOVE_S);
+			Answer const answer = (request.action == "uninstall")
+				? _uninstall.uninstall(request, timeout_s)
+				: _uninstall.clean(timeout_s, _install.prepared());
+			_update_timer();
+			return answer;
+		}
+
 		return { State::FAILED, { "unknown action: ", request.action } };
 	}
 
@@ -306,10 +326,16 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 	 */
 	void gen_children(Generator &g) const override
 	{
-		/* as in Sculpt, ram_fs is a storage for the depot: downloads run on it */
+		/*
+		 * As in Sculpt, ram_fs is a storage for the depot: downloads and
+		 * uninstalls run on it
+		 */
 		bool const storage_ready = !_use_job.constructed();
 
 		_download.gen_children(g, storage_ready);
+
+		if (storage_ready)
+			_uninstall.gen_children(g);
 	}
 
 	/**
@@ -474,8 +500,8 @@ Chacheli::Storage::Name Chacheli::Main::_adopted_storage()
 
 
 /**
- * Highest version of a format, prepare or fs_tool child in the option and
- * the state report
+ * Highest version of a format, prepare, fs_tool or depot_remove child in
+ * the option and the state report
  *
  * A new child must have a higher one, also after a restart of Chacheli:
  * an exited child the runtime did not remove yet must never be taken for
@@ -495,7 +521,7 @@ unsigned Chacheli::Main::_last_version()
 					Name const name = child.attribute_value("name", Name());
 					size_t const len = strlen(name.string()), suffix = strlen(".format");
 					if ((len > suffix && !strcmp(name.string() + len - suffix, ".format"))
-					 || name == "prepare" || name == "fs_tool")
+					 || name == "prepare" || name == "fs_tool" || name == "depot_remove")
 						last = max(last, child.attribute_value("version", 0u)); }); });
 		}
 		catch (...) { }
@@ -550,6 +576,7 @@ void Chacheli::Main::_handle_timer()
 
 	if (_install.busy())
 		_install.tick(_timeout_message());
+	_uninstall.tick();
 	_update_timer();
 }
 

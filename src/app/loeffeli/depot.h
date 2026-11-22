@@ -31,6 +31,23 @@
  *                             the former one and writes it back if the
  *                             sync failed ('kept the former index')
  *   lf depot install <pkg> ...  installs a pkg with its routes (install.h)
+ *   lf depot uninstall <child>|<user>/pkg/<name>[/<version>] [--keep] [--force]
+ *                             removes the child (the one child of the pkg)
+ *                             from /model/deploy and, unless --keep, the pkg
+ *                             with the archives no other pkg needs from the
+ *                             depot: one request 'uninstall' to Chacheli
+ *                             (chacheli/uninstall.h), refused while other
+ *                             children route to it unless --force; prints
+ *                             Chacheli's 'uninstalled <child>, ...'
+ *   lf depot clean [--yes]    removes every pkg from the depot that no
+ *                             child of /model/deploy, of a file in
+ *                             /model/option or of a profile names (nor a
+ *                             pkg they list), with the archives no
+ *                             remaining pkg lists (also those kept by
+ *                             'uninstall --keep'): one request 'clean' to
+ *                             Chacheli (chacheli/uninstall.h), prints
+ *                             '<n> archives removed'; asks first on a
+ *                             terminal, refused without one unless --yes
  */
 
 /*
@@ -54,13 +71,21 @@ namespace Loeffeli::Depot {
 
 	static constexpr char const *synopsis =
 		"lf depot [add <name> <url> --pubkey <file> | remove <name> | list [<name>] | sync [<name>] |\n"
-		"          install <user>/pkg/<name>[/<version>] [--route <requirement>=<candidate>]... ...]";
+		"          install <user>/pkg/<name>[/<version>] [--route <requirement>=<candidate>]... ... |\n"
+		"          uninstall <child>|<user>/pkg/<name>[/<version>] [--keep] [--force] |\n"
+		"          clean [--yes]]";
 
 	static constexpr char const *depot_dir    = "/data/depot";
 	static constexpr char const *manager_path = "/model/manager";
 
 	/* Chacheli's deadline ('download_timeout_s') plus the removal before */
 	static constexpr unsigned DEFAULT_SYNC_S = 120, SYNC_MARGIN_S = 60;
+
+	/*
+	 * Chacheli's deadline for depot_remove ('remove_timeout_s'), for the
+	 * child to leave the runtime (chacheli/main.cc 'REMOVE_MS') and a margin
+	 */
+	static constexpr unsigned DEFAULT_REMOVE_S = 60, LEAVE_S = 30, REMOVE_MARGIN_S = 30;
 
 	using Path = Configs::Path;
 	using Name = Genode::String<64>;
@@ -73,6 +98,8 @@ namespace Loeffeli::Depot {
 	int sync(char const *name);
 	int list_packages(char const *name);
 	int install(Args &);  /* install.h */
+	int uninstall(Args &);
+	int clean(Args &);
 
 	/* the architecture the image runs, entries for others are skipped */
 	static constexpr char const *arch = "arm_v8a";
@@ -259,6 +286,12 @@ inline int Loeffeli::Depot::command(Args &args)
 	char const * const sub = args.take();
 	if (sub && strcmp(sub, "install") == 0)
 		return pubkey ? usage(synopsis) : install(args);
+
+	if (sub && strcmp(sub, "uninstall") == 0)
+		return pubkey ? usage(synopsis) : uninstall(args);
+
+	if (sub && strcmp(sub, "clean") == 0)
+		return pubkey ? usage(synopsis) : clean(args);
 
 	if (!sub)
 		return (args.empty() && !pubkey) ? list() : usage(synopsis);
@@ -465,6 +498,69 @@ inline int Loeffeli::Depot::list_packages(char const *name)
 		printf("%s\n", lines[i].string());
 
 	return result;
+}
+
+
+inline int Loeffeli::Depot::uninstall(Args &args)
+{
+	bool const keep  = args.flag("--keep");
+	bool const force = args.flag("--force");
+
+	char const * const target = args.take();
+	if (!target || !target[0] || !args.empty())
+		return usage(synopsis);
+
+	/* a child name, or a pkg path (Chacheli's 'Request::Name', 'Pkg') */
+	bool const pkg = strchr(target, '/');
+	if (strlen(target) >= (pkg ? 100u : 64u))
+		return failed("not installed: ", target);
+
+	unsigned timeout_s = DEFAULT_REMOVE_S;
+	Buffer buffer { };
+	if (read_file(manager_path, buffer))
+		timeout_s = Node(buffer.span()).attribute_value("remove_timeout_s", timeout_s);
+	timeout_s += LEAVE_S + REMOVE_MARGIN_S;
+
+	Text message { };
+	if (lf_request_node("uninstall",
+		[&] (Genode::Generator &g) {
+			g.attribute(pkg ? "pkg" : "name", target);
+			if (keep)  g.attribute("keep",  "yes");
+			if (force) g.attribute("force", "yes"); },
+		timeout_s, message, [] (Node const &) { }) != OK)
+		return failed(message.string());
+
+	printf("%s\n", message.string());
+	return OK;
+}
+
+
+inline int Loeffeli::Depot::clean(Args &args)
+{
+	bool const yes = args.flag("--yes");
+	if (!args.empty())
+		return usage(synopsis);
+
+	if (!yes) {
+		if (!terminal())
+			return failed("refusing to clean without --yes");
+
+		if (!confirmed("remove every pkg no child uses from the depot?"))
+			return failed("not cleaned");
+	}
+
+	unsigned timeout_s = DEFAULT_REMOVE_S;
+	Buffer buffer { };
+	if (read_file(manager_path, buffer))
+		timeout_s = Node(buffer.span()).attribute_value("remove_timeout_s", timeout_s);
+	timeout_s += REMOVE_MARGIN_S;
+
+	Text message { };
+	if (lf_request("clean", { }, timeout_s, message) != OK)
+		return failed(message.string());
+
+	printf("%s\n", message.string());
+	return OK;
 }
 
 
