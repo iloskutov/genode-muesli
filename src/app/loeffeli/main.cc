@@ -19,6 +19,7 @@
 #include <components.h>
 #include <log.h>
 #include <adb.h>
+#include <status.h>
 
 namespace Loeffeli {
 
@@ -40,6 +41,9 @@ namespace Loeffeli {
 		{ "adb", Adb::synopsis,
 		  "adb over TCP: show, switch on or off",
 		  Adb::command },
+		{ "status", Status::synopsis,
+		  "whether Chacheli answers, the storage in use",
+		  Status::command },
 	};
 
 	static void print_help(FILE *out)
