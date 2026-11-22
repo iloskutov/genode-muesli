@@ -4,7 +4,8 @@
 # Built by Sculpt's own repos/gems/run/sculpt.run from
 # sculpt/mueslios-virt_qemu_arm_v8a.sculpt: the static init of Sculpt, the
 # runtime with the options board, muesli (the headless part of Sculpt's
-# option, Chacheli), managed and adb_tcp. The base pkg is pkg/muesli in
+# option, Chacheli), muesli_gui (the GUI server with the lock screen, PIN
+# 1234), managed and adb_tcp. The base pkg is pkg/muesli in
 # place of pkg/sculpt, which needs much that MüesliOS does not (the GUI,
 # rump, tclsh); the run script swaps it, so sculpt.run stays as it is.
 #
@@ -13,8 +14,8 @@
 # router forwards it to tcp_adb, which trusts the PC's ~/.android/adbkey.pub
 # (ADB_KEY names another file); nic1 stands for the Wi-Fi, Qemu's user
 # network with internet, its driver is off. Once the runtime is up,
-# tool/mueslios_check runs against 127.0.0.1:6555 and the run fails unless
-# all its checks pass.
+# tool/mueslios_check runs against 127.0.0.1:6555 (and Qemu's QMP socket for
+# the panel) and the run fails unless all its checks pass.
 #
 # The depot checks use the signed test depot of tool/mueslios_depot (depot
 # user 'mueslitest'): it is built if its index is missing, and served on
@@ -25,6 +26,9 @@
 #
 # With --depot-auto-update in RUN_OPT, the depot archives are built as
 # needed; the ports bash, coreutils, vim and ncurses must be prepared.
+# CHECK=no skips the check and keeps Qemu running (the depot is served).
+# QEMU_DISPLAY=gtk (or sdl) shows the panel in a window: F12 is the power
+# key, F10 and F9 the volume keys, the pointer touches.
 # LOG=core in the environment sends the log of the runtime's children to
 # the serial line instead of /report/log.
 #
@@ -75,10 +79,22 @@ proc build_boot_image { args } {
 source [genode_dir]/repos/gems/run/sculpt.run
 
 #
+# The panel: the board's virtio-gpu at half the phone's size, shown in a
+# window with QEMU_DISPLAY=gtk (or sdl), not shown by default; the touch:
+# a virtio-tablet. The QMP socket takes screenshots and taps for the check.
+#
+set display none
+if {[info exists ::env(QEMU_DISPLAY)]} { set display $::env(QEMU_DISPLAY) }
+set qmp_socket var/run/mueslios_qemu.qmp
+append qemu_args " -display $display"
+append qemu_args " -global virtio-gpu-device.xres=540 -global virtio-gpu-device.yres=1200"
+append qemu_args " -device virtio-tablet-device"
+append qemu_args " -qmp unix:$qmp_socket,server=on,wait=off"
+
+#
 # nic0 (virtio-mmio bus 0, the board's network card): only the PC's port
 # 6555 to the guest's 5555; nic1: the internet
 #
-append qemu_args " -nographic"
 append qemu_args " -netdev user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:6555-:5555"
 append qemu_args " -netdev user,id=net1"
 append qemu_args " -device virtio-net-device,bus=virtio-mmio-bus.4,netdev=net1"
@@ -97,7 +113,10 @@ exec $depot_tool serve >@ stdout 2>@ stderr
 
 run_genode_until {\[init -> runtime\] monitor ready} 120
 
-spawn [genode_dir]/repos/muesli/tool/mueslios_check 127.0.0.1:6555 \
+if {[info exists ::env(CHECK)] && $::env(CHECK) == "no"} {
+	run_genode_until forever 0 [output_spawn_id] }
+
+spawn [genode_dir]/repos/muesli/tool/mueslios_check --qmp $qmp_socket 127.0.0.1:6555 \
       [genode_dir]/build/arm_v8a/var/mueslios_depot/mueslitest.pubkey
 set check_spawn_id $spawn_id
 set timeout 300

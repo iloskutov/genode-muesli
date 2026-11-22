@@ -1,0 +1,62 @@
+option
+
+. The trusted base of the UI: the GUI server with the lock screen in its top
+. layer, the input chain, and the fonts. The keyboard focus goes to the lock
+. while the screen is locked, to the shell's session "focus" otherwise.
+
++ child gui | binary: nitpicker | caps: 1000 | ram: 18M | priority: driver
+  + provides
+    + gui
+    + gui focus
+    + capture
+    + event
+  + connect
+    + rom nitpicker   | + parent
+    + rom config      | + child model | label: child/gui
+    + rom focus       | + child gui_focus
+    + report          | + child report
+
++ child event_filter | binary: event_filter | caps: 120 | ram: 2M | priority: driver
+  + provides | + event
+  + connect
+    + event                         | + child gui
+    + rom config                    | + child model | label: child/event_filter
+    + rom | label_prefix: keyboard/ | + child model
+
++ child font | binary: vfs | caps: 150 | ram: 4M
+  + provides | + fs
+  + connect
+    + rom vfs.lib.so     | + parent
+    + rom vfs_ttf.lib.so | + parent
+    + rom libc.lib.so    | + parent
+    + rom libm.lib.so    | + parent
+    + rom Vera.ttf       | + parent
+    + rom VeraMono.ttf   | + parent
+    + rom config         | + child model | label: child/font
+
++ child gui_focus | binary: rom_filter | ram: 1M | caps: 100 | priority: driver
+  . the keyboard focus: the lock while locked (also before its first
+  . report), the shell's session "focus" otherwise
+  + provides | + rom
+  + config
+  | + input locked | rom: lock_state | node: state | default: yes
+  | | + attribute locked
+  | + output | node: focus
+  |   + if
+  |     + has_value | input: locked | value: no
+  |     + then | + attribute label | value: focus
+  |     + else | + attribute label | value: lock ->
+  + connect
+    + rom lock_state | + child report | label: lock/state
+
++ child lock | binary: lock | ram: 64M | caps: 400 | priority: driver
+  . the PIN pad above everything; its menu_view runs as its own child; the
+  . PIN of 'lf lock pin' (/model/child/lock) replaces the image's 1234
+  + config | pin: 1234 | pin_rom: yes | width: 1080 | height: 2400 | lock_key: KEY_POWER
+  + connect
+    + gui     | + child gui
+    + fs      | + child font
+    + report  | + child report
+    + rom pin | + child model | label: child/lock
+    + rom     | + parent
+-

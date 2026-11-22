@@ -34,4 +34,29 @@ option
     + dma      | + child platform
     + uplink   | + child network | label: nic
     + rom      | + parent
++ child fb | binary: virtio_mmio_fb | ram: 50M | caps: 150 | priority: driver
+  . the panel: Qemu's virtio-gpu, its size set by run/mueslios_qemu
+  + connect
+    + platform | + child platform
+    + dma      | + child platform
+    + capture  | + child gui
+    + rom      | + parent
+
++ child keyboard | binary: virtio_mmio_input | ram: 1M | caps: 100 | priority: driver
+  + config | match_product: keyboard
+  + connect
+    + platform | + child platform
+    + dma      | + child platform
+    + event    | + child event_filter | label: keyboard
+    + rom      | + parent
+
++ child touch | binary: virtio_mmio_input | ram: 1M | caps: 100 | priority: driver
+  . the touchscreen: Qemu's virtio-tablet, an absolute pointer scaled
+  . to the panel (run/mueslios_qemu sets its size)
+  + config | match_product: tablet | width: 540 | height: 1200
+  + connect
+    + platform | + child platform
+    + dma      | + child platform
+    + event    | + child event_filter | label: touch
+    + rom      | + parent
 -

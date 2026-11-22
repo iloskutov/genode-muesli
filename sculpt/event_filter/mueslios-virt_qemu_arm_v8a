@@ -1,0 +1,16 @@
+config
+
+. Qemu's keyboard and tablet; the PC has no power and volume keys, so F12
+. is the power key, F10 and F9 the volume keys (as phone_linux).
++ output
+  + merge
+    + remap
+      + input keyboard
+      + key KEY_F12 | to: KEY_POWER
+      + key KEY_F10 | to: KEY_VOLUMEUP
+      + key KEY_F9  | to: KEY_VOLUMEDOWN
+    + input touch
+
++ policy | label: keyboard | input: keyboard
++ policy | label: touch    | input: touch
+-

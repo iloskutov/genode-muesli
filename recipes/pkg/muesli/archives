@@ -26,3 +26,12 @@ _/src/depot_query
 _/src/depot_remove
 _/pkg/depot_download
 _/src/vfs_lxip
+_/src/nitpicker
+_/src/event_filter
+_/src/rom_filter
+_/src/menu_view
+_/src/dialog
+_/src/libpng
+_/src/zlib
+_/src/vfs_ttf
+_/raw/ttf-bitstream-vera-minimal

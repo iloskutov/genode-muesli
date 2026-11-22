@@ -1,0 +1,17 @@
+config | focus: rom
++ capture
++ event
++ report | keystate: no
+
++ background | color: #000000
+
+. A touch focuses a window only while it lasts ('focus: transient'), so the
+. keys of the on-screen keyboard reach the app with the keyboard focus.
++ domain lock    | layer: 1 | content: client | label: no | hover: always | focus: transient
++ domain desktop | layer: 2 | content: client | label: no | hover: always | focus: transient
+
++ policy | label_prefix: lock | domain: lock
++ default-policy              | domain: desktop
+
++ global-key KEY_POWER | label: lock -> keys
+-

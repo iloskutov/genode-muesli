@@ -2,13 +2,15 @@ MüesliOS base system
 
 The boot-image content of MüesliOS, a Genode distribution with the
 structure of Sculpt OS and a command line (lf) over adb in place of the
-Leitzentrale GUI. It is the headless subset of pkg/sculpt: the static
+Leitzentrale GUI. It is a subset of pkg/sculpt: the static
 init (report_rom, model fs, depot_deploy, monitor), the children of the
 'muesli' option (model, report, network, ram_fs, depot, depot_rom, the
 queries), the shell (bash, vim), Sculpt's download chain
 (pkg/depot_download, vfs_lxip), which Chacheli starts as the child
 'update' to download from depot providers, and depot_remove, its child
-that removes uninstalled packages from the depot.
+that removes uninstalled packages from the depot. The base of the UI
+(option 'muesli_gui'): nitpicker, the event filter, the fonts, and
+menu_view with the dialog library for the lock screen.
 
-Built by repos/gems/run/sculpt.run through run/mueslios_linux, which
+Built by repos/gems/run/sculpt.run through run/mueslios_qemu, which
 selects this pkg in place of pkg/sculpt.

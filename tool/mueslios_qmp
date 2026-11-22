@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+#
+# \brief  Screenshots and touches of MüesliOS in Qemu, through QMP
+# \author Ivan Loskutov
+# \date   2026-11-15
+#
+# SPDX-License-Identifier: MIT
+#
+#   mueslios_qmp <socket> screendump <file.png>
+#   mueslios_qmp <socket> tap <x> <y> [<x> <y> ...]
+#   mueslios_qmp <socket> key <qcode> [<qcode> ...]
+#   mueslios_qmp <socket> pixel <x> <y>
+#
+# Used by tool/mueslios_check with the socket of run/mueslios_qemu. 'tap'
+# touches the panel at pixel x, y (the panel is SCREEN_W x SCREEN_H) with
+# the virtio-tablet, 'key' presses and releases a key of the
+# keyboard by its Qemu name (e.g. 'f12'). Each tap lasts 100 ms, 300 ms
+# lie between two taps. 'pixel' prints the colour of the panel at x, y as
+# RRGGBB.
+#
+# The events name no device: Qemu 11.1 aborts on 'input-send-event' with a
+# 'device' when there is no display ("qemu-fixed-text-console.device not
+# found"). Without it, Qemu gives the events of one call to the device
+# that takes all their kinds: position and button to the tablet (the only
+# absolute device), keys to the keyboard. A tap moves first, then presses:
+# the virtio input driver submits the motion of an event frame after its
+# button, so a press in the frame of the move would land where the
+# pointer was before.
+#
+
+import json
+import os
+import socket
+import sys
+import tempfile
+import time
+
+SCREEN_W, SCREEN_H = 540, 1200
+ABS_MAX = 0x7fff
+
+
+class Qmp:
+
+	def __init__(self, path):
+		self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+		self.sock.connect(path)
+		self.file = self.sock.makefile('rw')
+		self._read()                       # greeting
+		self.cmd('qmp_capabilities')
+
+	def _read(self):
+		while True:
+			msg = json.loads(self.file.readline())
+			if 'event' not in msg:
+				return msg
+
+	def cmd(self, name, **args):
+		self.file.write(json.dumps({'execute': name, 'arguments': args}) + '\n')
+		self.file.flush()
+		answer = self._read()
+		if 'error' in answer:
+			sys.exit(f"{name}: {answer['error'].get('desc')}")
+		return answer.get('return')
+
+
+def abs_event(axis, value, size):
+	return {'type': 'abs', 'data': {'axis': axis, 'value': value*ABS_MAX//(size - 1)}}
+
+
+def btn_event(down):
+	return {'type': 'btn', 'data': {'down': down, 'button': 'left'}}
+
+
+def key_event(qcode, down):
+	return {'type': 'key', 'data': {'down': down,
+	                                'key': {'type': 'qcode', 'data': qcode}}}
+
+
+def main(argv):
+	if len(argv) < 3:
+		sys.exit("usage: mueslios_qmp <socket> screendump|tap|key ...")
+
+	qmp, action, args = Qmp(argv[1]), argv[2], argv[3:]
+
+	if action == 'screendump' and len(args) == 1:
+		qmp.cmd('screendump', filename=args[0], format='png')
+
+	elif action == 'tap' and args and len(args) % 2 == 0:
+		points = [(int(args[i]), int(args[i + 1])) for i in range(0, len(args), 2)]
+		for n, (x, y) in enumerate(points):
+			if n: time.sleep(0.3)
+			position = [abs_event('x', x, SCREEN_W), abs_event('y', y, SCREEN_H)]
+			qmp.cmd('input-send-event', events=position)
+			time.sleep(0.05)
+			qmp.cmd('input-send-event', events=position + [btn_event(True)])
+			time.sleep(0.1)
+			qmp.cmd('input-send-event', events=position + [btn_event(False)])
+
+	elif action == 'pixel' and len(args) == 2:
+		x, y = int(args[0]), int(args[1])
+		with tempfile.TemporaryDirectory() as tmp:
+			path = os.path.join(tmp, 'screen.ppm')
+			qmp.cmd('screendump', filename=path, format='ppm')
+			data = open(path, 'rb').read()
+		# binary PPM as Qemu writes it: 'P6\n<w> <h>\n255\n', then RGB
+		magic, size, maxval, pixels = data.split(b'\n', 3)
+		width = int(size.split()[0])
+		offset = 3*(y*width + x)
+		print(pixels[offset:offset + 3].hex())
+
+	elif action == 'key' and args:
+		for qcode in args:
+			qmp.cmd('input-send-event', events=[key_event(qcode, True)])
+			time.sleep(0.05)
+			qmp.cmd('input-send-event', events=[key_event(qcode, False)])
+
+	else:
+		sys.exit("usage: mueslios_qmp <socket> screendump <file> | tap <x> <y> ... | key <qcode> ... | pixel <x> <y>")
+
+
+main(sys.argv)

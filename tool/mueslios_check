@@ -6,7 +6,7 @@
 #
 # SPDX-License-Identifier: MIT
 #
-#   mueslios_check <host:port> [<pubkey of the test depot>]
+#   mueslios_check [--qmp <socket>] <host:port> [<pubkey of the test depot>]
 #
 # Used by run/mueslios_qemu once the runtime is up. Each check prints
 # PASS or FAIL; the exit status is the number of failed checks.
@@ -25,6 +25,18 @@
 #   network_on   lf network on prints the uplink's DHCP address
 #   network_status  lf network status: "network: on" and that address
 #   adb_kept     adb still answers (the adb link is a separate card)
+#
+# With the QMP socket of Qemu (tool/mueslios_qmp), the GUI base:
+#
+#   lock_shown   /report/lock/state says locked, the PIN pad is on the
+#                panel (its key 2 is light)
+#   unlock       taps on 1 2 3 4 OK: unlocked, the pad left the panel
+#   lock_key     F12 (the power key of the event filter): locked again
+#   lock_pin     lf lock pin (the PIN twice on stdin) refuses 123,
+#                123456789, 12a4 (4 to 8 digits) and two that differ; 5678
+#                twice: F12 lights the panel, 1 2 3 4 OK
+#                leaves it locked, 5 6 7 8 OK unlocks; then the PIN 1234
+#                again, locked again (F12)
 #
 # With the pubkey of the test depot (tool/mueslios_depot, served on the
 # PC's port 8580, http://10.0.2.2:8580 for nic1), on ram_fs:
@@ -45,8 +57,11 @@
 # installs ~/.android/adbkey.pub as the boot module adb_keys).
 #
 
-addr=${1:?usage: mueslios_check <host:port> [<pubkey>]}
+qmp=""
+if [ "$1" = "--qmp" ]; then qmp=$2; shift 2; fi
+addr=${1:?usage: mueslios_check [--qmp <socket>] <host:port> [<pubkey>]}
 pubkey=${2:-}
+qmp_tool=$(dirname "$0")/mueslios_qmp
 
 failures=0
 pass() { echo "PASS $1"; }
@@ -138,6 +153,74 @@ fi
 
 out=$(dev shell echo hello 2>&1)
 if [ "$out" = "hello" ]; then pass adb_kept; else fail adb_kept "'$out'"; fi
+
+# wait up to <secs> s until /report/lock/state says 'locked: <yes|no>'
+lock_state()
+{
+	local i
+	for ((i = 0; i < $2*2; i++)); do
+		dev shell cat /report/lock/state 2>/dev/null | grep -q "locked: $1" && return 0
+		sleep 0.5
+	done
+	return 1
+}
+
+# colour of the panel at the PIN pad's key 2, and the GUI server's background
+pad_pixel() { "$qmp_tool" "$qmp" pixel 267 443; }
+background=000000
+
+if [ -n "$qmp" ]; then
+	if lock_state yes 30 && [ "$(pad_pixel)" != "$background" ]; then
+		pass lock_shown
+	else
+		fail lock_shown "state '$(dev shell cat /report/lock/state 2>&1)', pad $(pad_pixel)"
+	fi
+
+	"$qmp_tool" "$qmp" tap 112 443  267 443  424 443  112 542  424 740
+	if lock_state no 10 && [ "$(pad_pixel)" = "$background" ]; then
+		pass unlock
+	else
+		fail unlock "state '$(dev shell cat /report/lock/state 2>&1)', pad $(pad_pixel)"
+	fi
+
+	"$qmp_tool" "$qmp" key f12
+	if lock_state yes 10; then pass lock_key; else fail lock_key "'$(dev shell cat /report/lock/state 2>&1)'"; fi
+
+	# the pad: columns at x 112, 267, 424, rows of 1-3, 4-6, 7-9, '<- 0 OK' at y 443, 542, 641, 740
+	# lf lock pin <first> <second>: the two entries on stdin
+	lf_pin() { printf '%s\n%s\n' "$1" "$2" | dev shell lf lock pin 2>&1; }
+	refused=yes
+	for bad in "123 123" "123456789 123456789" "12a4 12a4" "5678 5679"; do
+		lf_pin $bad > /dev/null && refused="no ($bad)"
+	done
+	set_pin=$(lf_pin 5678 5678); shown=$(dev shell lf lock 2>&1)
+	sleep 2
+	"$qmp_tool" "$qmp" key f12   # lock_key left the panel dark: taps do nothing
+	sleep 1
+	"$qmp_tool" "$qmp" tap 112 443  267 443  424 443  112 542  424 740
+	sleep 2
+	old_refused=no; lock_state yes 3 && old_refused=yes
+	"$qmp_tool" "$qmp" tap 267 542  424 542  112 641  267 641  424 740
+	new_unlocks=no; lock_state no 10 && new_unlocks=yes
+	# back to 1234: locked again, 1 2 3 4 OK unlocks, locked and dark again
+	reset=$(lf_pin 1234 1234)
+	sleep 2
+	"$qmp_tool" "$qmp" key f12
+	relocked=no; lock_state yes 10 && relocked=yes
+	"$qmp_tool" "$qmp" key f12
+	sleep 1
+	"$qmp_tool" "$qmp" tap 112 443  267 443  424 443  112 542  424 740
+	back=no; lock_state no 10 && back=yes
+	"$qmp_tool" "$qmp" key f12
+	if [ "$refused" = yes ] && grep -q "PIN set" <<< "$set_pin" && grep -q "set by 'lf lock pin'" <<< "$shown" &&
+	   [ $old_refused = yes ] && [ $new_unlocks = yes ] && [ $relocked = yes ] && [ $back = yes ] &&
+	   lock_state yes 10; then
+		pass lock_pin
+	else
+		fail lock_pin "bad PINs refused: $refused, '$set_pin', '$shown', old PIN refused: $old_refused, new PIN unlocks: $new_unlocks, reset '$reset', relocked: $relocked, 1234 again: $back"
+		echo "INFO   log: $(dev shell lf log -n 400 2>&1 | grep -E '\[lock|PIN' | tr '\n' ' ')"
+	fi
+fi
 
 [ -n "$pubkey" ] || exit $failures
 
