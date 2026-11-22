@@ -6,8 +6,19 @@
 #
 # SPDX-License-Identifier: MIT
 #
-#   tool/mueslios_depot build|serve|stop|tamper|untamper
+#   tool/mueslios_depot fetch|build|serve|stop|tamper|untamper
 #
+#   fetch     the Genode archives of the image and of the phone's pkgs as
+#             Genode Labs released them, at the versions of the tree's
+#             recipes (tool/depot/download from depot.genode.org, signatures
+#             checked): bin, src and api archives, with the '.hash' files
+#             the depot tool takes as 'present'. An archive that is not
+#             published (e.g. dialog for arm_v8a) is built from the tree,
+#             which must have the released content of it; the archive of
+#             the board's base (core) is built from the tree with a version
+#             of its own, it is part of the image only. Nothing else comes
+#             from the tree: pixel7 changes libc, sandbox and init, the
+#             image builds them itself (.sculpt 'build:')
 #   build     depot user 'mueslitest' with a throwaway signing key, its
 #             pkgs 'muesli_hello', 'muesli_fs' and 'muesli_bundle' (lists
 #             the pkg muesli_hello, nothing else) (tool/depot/create) and
@@ -60,6 +71,8 @@ die() { echo "mueslios_depot: $*" >&2; exit 1; }
 [ -n "$version" ] || die "no sculpt_version in repos/gems/run/sculpt.run"
 
 pkgs="muesli_hello muesli_fs muesli_bundle"
+
+board=virt_qemu_arm_v8a
 
 goa_dir=$(realpath "$genode_dir/../goa-packages")
 goa_user=iloskutov_pixel7
@@ -124,6 +137,89 @@ cmd_untamper()
 	[ -f "$tamper_backup" ] || return 0
 	mv "$tamper_backup" "$(pkg_archive)"
 	echo "untampered $(pkg_archive)"
+}
+
+
+# version of a recipe of the tree, '<kind>/<name>'
+recipe_version()
+{
+	local hash
+	hash=$(ls "$genode_dir"/repos/*/recipes/"$1"/hash 2>/dev/null | head -1)
+	[ -n "$hash" ] && cut -d' ' -f1 "$hash"
+}
+
+# hash of an archive's content as tool/depot/mk/extract.inc computes it
+content_hash()
+{
+	(cd "$1" && (find . -type f | LC_ALL=C sort; find . -type f | LC_ALL=C sort |
+	                                  xargs -d '\n' cat) | sha1sum | sed "s/ .*//")
+}
+
+# '<kind>/<name>' of the Genode archives of the image and of the phone's pkgs
+genode_archives()
+{
+	{
+		sed -n 's#^_/##p' "$genode_dir/repos/muesli/recipes/pkg/muesli/archives"
+		sed -n 's/^import://p' "$genode_dir/repos/muesli/sculpt/mueslios-$board.sculpt" |
+			tr ' ' '\n' | grep -v '^$'
+		local goa_pkg
+		for goa_pkg in $goa_pkgs; do
+			sed -n 's#^genodelabs/##p' "$goa_dir/$goa_pkg/pkg/archives" 2>/dev/null
+		done
+	} | sort -u
+}
+
+cmd_fetch()
+{
+	mkdir -p "$var_dir" && mkdir -p -m 700 "$GNUPGHOME"
+
+	local arch=arm_v8a item kind name version archives="" local_bins=""
+	for item in $(genode_archives); do
+		kind=${item%%/*}; name=${item#*/}
+		version=$(recipe_version "$item") || die "no recipe for $item"
+		case $kind in
+		src) archives="$archives genodelabs/bin/$arch/$name/$version genodelabs/src/$name/$version" ;;
+		raw) archives="$archives genodelabs/raw/$name/$version" ;;
+		pkg) archives="$archives genodelabs/pkg/$arch/$name/$version" ;;
+		esac
+	done
+
+	# one by one: the download tool stops at the first archive it misses
+	local archive
+	for archive in $archives; do
+		[ -d "$depot_dir/${archive/\/pkg\/$arch\//\/pkg\/}" ] && continue
+		if ! make -C "$genode_dir" -f tool/depot/download "$archive" > "$var_dir/download.log" 2>&1 ||
+		   grep -qi "error" "$var_dir/download.log"; then
+			case $archive in
+			*/bin/*) echo "not published: $archive, built from the tree"
+			         local_bins="$local_bins ${archive%/*}" ;;
+			*/src/*) ;;
+			*)       cat "$var_dir/download.log" >&2; die "cannot fetch $archive" ;;
+			esac
+		fi
+	done
+
+	# '.hash' files: the depot tool takes an archive with one as present
+	local dir recipe
+	for dir in "$depot_dir"/genodelabs/{src,api,raw}/*/*; do
+		[ -d "$dir" ] && [ ! -f "$dir.hash" ] || continue
+		kind=$(basename "$(dirname "$(dirname "$dir")")")
+		name=$(basename "$(dirname "$dir")")
+		recipe=$(ls "$genode_dir"/repos/*/recipes/$kind/$name/hash 2>/dev/null | head -1)
+		[ -n "$recipe" ] && [ "$(basename "$dir")" = "$(cut -d' ' -f1 "$recipe")" ] || continue
+		if [ "$(content_hash "$dir")" = "$(cut -d' ' -f2 "$recipe")" ]; then
+			content_hash "$dir" > "$dir.hash"
+		else
+			echo "differs from its recipe: ${dir#$depot_dir/}" >&2
+		fi
+	done
+
+	[ -z "$local_bins" ] ||
+		make -C "$genode_dir" -f tool/depot/create -j16 $local_bins
+
+	# core of the image, a version of its own
+	make -C "$genode_dir" -f tool/depot/create -j16 UPDATE_VERSIONS=1 \
+	     "genodelabs/bin/$arch/base-hw-$board"
 }
 
 
@@ -279,10 +375,11 @@ open(path, "wb").write(data)' "$archive"
 
 
 case "${1:-}" in
+fetch)    cmd_fetch    ;;
 build)    cmd_build    ;;
 serve)    cmd_serve    ;;
 stop)     cmd_stop     ;;
 tamper)   cmd_tamper   ;;
 untamper) cmd_untamper ;;
-*)        echo "usage: $0 build|serve|stop|tamper|untamper" >&2; exit 2 ;;
+*)        echo "usage: $0 fetch|build|serve|stop|tamper|untamper" >&2; exit 2 ;;
 esac

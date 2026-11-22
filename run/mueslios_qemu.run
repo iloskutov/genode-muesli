@@ -22,10 +22,15 @@
 # the PC's 127.0.0.1:8580 (http://10.0.2.2:8580 for nic1) during the run;
 # the server is stopped at the end, also on a failure.
 #
+#   repos/muesli/tool/mueslios_depot fetch
 #   cd build/arm_v8a && make run/mueslios_qemu KERNEL=hw BOARD=virt_qemu_arm_v8a
 #
-# With --depot-auto-update in RUN_OPT, the depot archives are built as
-# needed; the ports bash, coreutils, vim and ncurses must be prepared.
+# The Genode archives are those released by Genode Labs: 'mueslios_depot
+# fetch' downloads them (once, and after a version of the tree changed),
+# with the core of the board built from the tree. The image builds init,
+# sandbox and libc from the tree ('build:' of the .sculpt file), which
+# pixel7 changes. No --depot-auto-update: it would build Genode's archives
+# from the tree under the released versions.
 # CHECK=no skips the check and keeps Qemu running (the depot is served).
 # QEMU_DISPLAY=gtk (or sdl) shows the panel in a window: F12 is the power
 # key, F10 and F9 the volume keys, the pointer touches.
@@ -48,12 +53,27 @@ foreach repo { ports dde_bsd } {
 set ::env(REPOSITORIES) [join $repositories " "]
 
 #
-# pkg/muesli in place of pkg/sculpt
+# The archives of pkg/muesli in place of pkg/sculpt, at the versions of
+# the tree's recipes. The image takes Genode's archives as released
+# (tool/depot/download), so pkg/muesli is not created as an archive: the
+# depot tool would extract the released archives of its list from the
+# tree again, where pixel7 changed some of them (built from the tree for
+# the image by the .sculpt file instead).
 #
 rename import_from_depot import_from_depot_of_sculpt
 proc import_from_depot { args } {
-	import_from_depot_of_sculpt {*}[lmap archive $args {
-		regsub {/pkg/sculpt$} $archive {/pkg/muesli} }] }
+	set archives {}
+	foreach archive $args {
+		if {![regexp {^(.*)/pkg/sculpt$} $archive dummy user]} {
+			lappend archives $archive
+			continue }
+		set fd [open [genode_dir]/repos/muesli/recipes/pkg/muesli/archives r]
+		foreach line [split [read $fd] "\n"] {
+			if {$line ne ""} { lappend archives [regsub {^_/} $line "$user/"] } }
+		close $fd
+	}
+	import_from_depot_of_sculpt {*}$archives
+}
 
 #
 # The key of the PC's adb, the only one tcp_adb trusts, as boot module

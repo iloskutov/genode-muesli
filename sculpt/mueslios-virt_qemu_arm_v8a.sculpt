@@ -23,6 +23,12 @@ build: driver/framebuffer/virtio driver/input/virtio driver/rtc/dummy
 # the lock screen of the GUI base (option muesli_gui)
 build: app/lock
 
+# the base's init, sandbox and libc from this tree, with the pixel7 fixes
+# that are not released yet (sandbox: running children reported as
+# running; libc: defaults without <libc> node); they replace the released
+# archives of pkg/muesli in the image, the depot keeps the released ones
+build: init lib/sandbox lib/libc
+
 # the shell's binaries and libraries as boot modules
 import: src/bash-minimal src/coreutils src/vim-minimal
 import: src/ncurses src/libc src/posix src/vfs_pipe src/vfs_lwip
