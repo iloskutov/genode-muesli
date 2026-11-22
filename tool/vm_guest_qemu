@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+#
+# \brief  Run a bare-metal test guest of the VMM on Qemu's virt machine
+# \author Ivan Loskutov
+# \date   2026-11-18
+#
+# SPDX-License-Identifier: MIT
+#
+#   vm_guest_qemu <test> [--kvm] [--display gtk]
+#
+# Builds src/test/vm_guest/<test>.c into build/arm_v8a/var/vm_guest and runs
+# the image with Qemu's own virtio-mmio devices (version 2), the same devices
+# the run script of the test gives the VMM: the reference for the VMM's
+# models. Prints the guest's PL011, exit status 0 if the guest passed and,
+# for 'gpu_2d', the screen shows the pattern (tool/vm_guest_screen).
+#
+
+import os
+import subprocess
+import sys
+import time
+
+DEVICES = {
+	'smoke':  ['-device', 'virtio-serial-device'],
+	'gpu_2d': ['-device', 'virtio-gpu-device'],
+}
+
+tool_dir  = os.path.dirname(os.path.realpath(__file__))
+genode    = os.path.realpath(os.path.join(tool_dir, '..', '..', '..'))
+src_dir   = os.path.join(genode, 'repos', 'muesli', 'src', 'test', 'vm_guest')
+out_dir   = os.path.join(genode, 'build', 'arm_v8a', 'var', 'vm_guest')
+
+
+def main(args):
+	if not args or args[0] not in DEVICES:
+		sys.exit('usage: vm_guest_qemu <' + '|'.join(DEVICES) + '> [--kvm] [--display gtk]')
+	test, opts = args[0], args[1:]
+
+	subprocess.run(['make', '-s', '-C', src_dir, 'OUT=' + out_dir, test], check=True)
+
+	qmp = os.path.join(out_dir, test + '.qmp')
+	if os.path.exists(qmp):
+		os.unlink(qmp)
+
+	machine = ['-M', 'virt,gic-version=3', '-cpu', 'cortex-a53']
+	if '--kvm' in opts:
+		machine = ['-M', 'virt,gic-version=3,accel=kvm', '-cpu', 'host']
+	display = 'none'
+	if '--display' in opts:
+		display = opts[opts.index('--display') + 1]
+
+	cmd = ['qemu-system-aarch64', *machine, '-m', '256', '-nographic',
+	       '-display', display, '-serial', 'stdio', '-monitor', 'none',
+	       '-global', 'virtio-mmio.force-legacy=false',
+	       *DEVICES[test], '-qmp', 'unix:' + qmp + ',server=on,wait=off',
+	       '-kernel', os.path.join(out_dir, 'vm_guest_' + test)]
+
+	qemu = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, errors='replace')
+	passed, screen = False, None
+	deadline = time.time() + 120
+	for line in qemu.stdout:
+		line = line.rstrip('\r\n')
+		print(line, flush=True)
+		if line == 'vm_guest ' + test + ': PASS':
+			passed = True
+		if line == 'vm_guest ' + test + ': shown':
+			time.sleep(1)
+			screen = subprocess.run([os.path.join(tool_dir, 'vm_guest_screen'), qmp]).returncode
+		if line == 'vm_guest: done' or time.time() > deadline:
+			break
+	qemu.terminate()
+	qemu.wait()
+
+	ok = passed and screen in (None, 0)
+	print('vm_guest_qemu ' + test + (': PASS' if ok else ': FAIL'))
+	return 0 if ok else 1
+
+
+sys.exit(main(sys.argv[1:]))

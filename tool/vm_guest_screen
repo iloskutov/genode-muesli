@@ -1,0 +1,35 @@
+#!/bin/bash
+#
+# \brief  Check the test pattern of the guest 'gpu_2d' on a Qemu display
+# \author Ivan Loskutov
+# \date   2026-11-18
+#
+# SPDX-License-Identifier: MIT
+#
+#   vm_guest_screen <QMP socket> [<x> <y>]
+#
+# The pattern of src/test/vm_guest/gpu_2d.c, its origin at x, y of the
+# screen (default 0 0): the background and the centres of the four squares.
+# Prints "vm_guest_screen: PASS" or the pixels that differ, exit status 0 on
+# PASS.
+#
+
+qmp=${1:?usage: vm_guest_screen <QMP socket> [<x> <y>]}
+ox=${2:-0}; oy=${3:-0}
+pixel() { "$(dirname "$0")/mueslios_qmp" "$qmp" pixel $((ox + $1)) $((oy + $2)); }
+
+failed=""
+check() {
+	local got; got=$(pixel "$1" "$2")
+	[ "$got" = "$3" ] || failed="$failed ($1,$2) $got not $3;"
+}
+check   8   8 202020
+check  48  48 ff0000
+check 128  48 00ff00
+check 208  48 0000ff
+check 288  48 ffffff
+check 400 100 202020
+
+if [ -z "$failed" ]; then echo "vm_guest_screen: PASS"; exit 0; fi
+echo "vm_guest_screen: FAIL$failed"
+exit 1
