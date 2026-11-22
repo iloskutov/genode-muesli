@@ -1,0 +1,6 @@
+Test package of the MüesliOS test depot
+
+It writes "hello from muesli_hello" to /data/hello.txt, logs
+"muesli_hello: wrote /data/hello.txt" and keeps running. Published by
+repos/muesli/tool/mueslios_depot under the test depot user
+'mueslitest'.

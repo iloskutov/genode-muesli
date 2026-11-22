@@ -6,7 +6,7 @@
 #
 # SPDX-License-Identifier: MIT
 #
-#   mueslios_check <host:port>
+#   mueslios_check <host:port> [<pubkey of the test depot>]
 #
 # Used by run/mueslios_qemu once the runtime is up. Each check prints
 # PASS or FAIL; the exit status is the number of failed checks.
@@ -26,11 +26,27 @@
 #   network_status  lf network status: "network: on" and that address
 #   adb_kept     adb still answers (the adb link is a separate card)
 #
+# With the pubkey of the test depot (tool/mueslios_depot, served on the
+# PC's port 8580, http://10.0.2.2:8580 for nic1), on ram_fs:
+#
+#   depot_add      lf depot add mueslitest <url> --pubkey <pushed key>
+#   depot_sync     lf depot sync mueslitest: "synced mueslitest", lf depot
+#                  names an index
+#   depot_list     lf depot list mueslitest names mueslitest/pkg/muesli_hello
+#   install        lf depot install of muesli_hello (its routes by the
+#                  rules, fs data to default_fs_rw): "installed
+#                  muesli_hello", it runs and writes /data/hello.txt
+#   uninstall      lf depot uninstall muesli_hello: gone from lf components,
+#                  not [installed] in lf depot list
+#   uninstall_public  its downloaded copy left /data/public (an install
+#                  downloads it anew)
+#
 # The host's adb must hold the key that the image trusts (the run script
 # installs ~/.android/adbkey.pub as the boot module adb_keys).
 #
 
-addr=${1:?usage: mueslios_check <host:port>}
+addr=${1:?usage: mueslios_check <host:port> [<pubkey>]}
+pubkey=${2:-}
 
 failures=0
 pass() { echo "PASS $1"; }
@@ -122,5 +138,56 @@ fi
 
 out=$(dev shell echo hello 2>&1)
 if [ "$out" = "hello" ]; then pass adb_kept; else fail adb_kept "'$out'"; fi
+
+[ -n "$pubkey" ] || exit $failures
+
+out=$(dev push "$pubkey" /data/mueslitest.pubkey 2>&1 &&
+      dev shell lf depot add mueslitest http://10.0.2.2:8580 --pubkey /data/mueslitest.pubkey 2>&1); rc=$?
+if [ $rc -eq 0 ]; then pass depot_add; else fail depot_add "exit $rc, '$out'"; fi
+
+out=$(secs=180 dev shell lf depot sync mueslitest 2>&1); rc=$?
+providers=$(dev shell lf depot 2>&1)
+if [ $rc -eq 0 ] && grep -q "synced mueslitest" <<< "$out" &&
+   grep -E "^mueslitest " <<< "$providers" | grep -qvE "index: none"; then
+	pass depot_sync
+else
+	fail depot_sync "exit $rc, '$out', '$providers'"
+fi
+
+out=$(dev shell lf depot list mueslitest 2>&1)
+if grep -q "mueslitest/pkg/muesli_hello" <<< "$out"; then pass depot_list; else fail depot_list "'$out'"; fi
+
+out=$(secs=300 dev shell lf depot install mueslitest/pkg/muesli_hello 2>&1); rc=$?
+hello=$(dev shell cat /data/hello.txt 2>&1)
+comps=$(dev shell lf components 2>&1)
+if [ $rc -eq 0 ] && grep -q "installed muesli_hello" <<< "$out" &&
+   [ "$hello" = "hello from muesli_hello" ] &&
+   grep -qE "^muesli_hello +running" <<< "$comps"; then
+	pass install
+else
+	fail install "exit $rc, '$out', hello.txt '$hello'"
+fi
+
+out=$(secs=120 dev shell lf depot uninstall muesli_hello 2>&1); rc=$?
+comps=$(dev shell lf components 2>&1)
+list=$(dev shell lf depot list mueslitest 2>&1)
+if [ $rc -eq 0 ] && ! grep -qE "^muesli_hello " <<< "$comps" &&
+   ! grep "muesli_hello" <<< "$list" | grep -q "\[installed\]"; then
+	pass uninstall
+else
+	fail uninstall "exit $rc, '$out'"
+fi
+
+public=""
+for ((t = 0; t < 30; t += 2)); do
+	public=$(dev shell ls /data/public/mueslitest/pkg/muesli_hello 2>&1)
+	grep -q "tar.xz" <<< "$public" || break
+	sleep 2
+done
+if ! grep -q "tar.xz" <<< "$public"; then
+	pass uninstall_public
+else
+	fail uninstall_public "'$public'"
+fi
 
 exit $failures

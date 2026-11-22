@@ -1,0 +1,14 @@
+runtime | ram: 4M | caps: 200 | binary: muesli_hello
+
++ requires
+  + fs | name: data
+
++ content
+  + rom | name: ld.lib.so
+  + rom | name: vfs.lib.so
+  + rom | name: muesli_hello
+
++ config
+  + vfs
+    + dir data | + fs | label: data -> /
+-

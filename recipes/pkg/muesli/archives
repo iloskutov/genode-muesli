@@ -23,3 +23,6 @@ _/src/nic_router
 _/src/fs_query
 _/src/sandbox
 _/src/depot_query
+_/src/depot_remove
+_/pkg/depot_download
+_/src/vfs_lxip

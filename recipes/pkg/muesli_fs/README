@@ -1,0 +1,7 @@
+Test package of the MüesliOS test depot
+
+A RAM file system (the vfs server) that serves its 'File_system' to
+other children: the server of the check uninstall_dependant, whose client
+is muesli_hello with the route fs:data=muesli_fs. Published by
+repos/muesli/tool/mueslios_depot under the test depot user
+'mueslitest'.

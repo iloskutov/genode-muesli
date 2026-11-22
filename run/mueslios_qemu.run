@@ -16,6 +16,11 @@
 # tool/mueslios_check runs against 127.0.0.1:6555 and the run fails unless
 # all its checks pass.
 #
+# The depot checks use the signed test depot of tool/mueslios_depot (depot
+# user 'mueslitest'): it is built if its index is missing, and served on
+# the PC's 127.0.0.1:8580 (http://10.0.2.2:8580 for nic1) during the run;
+# the server is stopped at the end, also on a failure.
+#
 #   cd build/arm_v8a && make run/mueslios_qemu KERNEL=hw BOARD=virt_qemu_arm_v8a
 #
 # With --depot-auto-update in RUN_OPT, the depot archives are built as
@@ -78,9 +83,22 @@ append qemu_args " -netdev user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:6555-:
 append qemu_args " -netdev user,id=net1"
 append qemu_args " -device virtio-net-device,bus=virtio-mmio-bus.4,netdev=net1"
 
+set depot_tool   [genode_dir]/repos/muesli/tool/mueslios_depot
+set depot_public [genode_dir]/build/arm_v8a/var/mueslios_depot/public/mueslitest
+if {![file exists $depot_public/index/[sculpt_version].xz.sig]} {
+	exec $depot_tool build >@ stdout 2>@ stderr }
+
+rename exit exit_keeping_depot_server
+proc exit {{status 0}} {
+	catch { exec $::depot_tool stop }
+	exit_keeping_depot_server $status
+}
+exec $depot_tool serve >@ stdout 2>@ stderr
+
 run_genode_until {\[init -> runtime\] monitor ready} 120
 
-spawn [genode_dir]/repos/muesli/tool/mueslios_check 127.0.0.1:6555
+spawn [genode_dir]/repos/muesli/tool/mueslios_check 127.0.0.1:6555 \
+      [genode_dir]/build/arm_v8a/var/mueslios_depot/mueslitest.pubkey
 set check_spawn_id $spawn_id
 set timeout 300
 expect {
@@ -96,3 +114,4 @@ if {$failures != 0} {
 	exit 1
 }
 puts "mueslios_check: all checks passed"
+exit 0

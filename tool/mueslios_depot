@@ -1,0 +1,237 @@
+#!/bin/bash
+#
+# \brief  Signed test depot of MüesliOS on the host
+# \author Ivan Loskutov
+# \date   2026-10-24
+#
+# SPDX-License-Identifier: MIT
+#
+#   tool/mueslios_depot build|serve|stop|tamper|untamper
+#
+#   build     depot user 'mueslitest' with a throwaway signing key, its
+#             pkgs 'muesli_hello', 'muesli_fs' and 'muesli_bundle' (lists
+#             the pkg muesli_hello, nothing else) (tool/depot/create) and
+#             an index for the image's version (sculpt.run
+#             'sculpt_version'), and a second version of muesli_hello
+#             ('<version>-v2', a copy of the pkg, src and bin archive, not
+#             in the index; for the uninstall check of two versions),
+#             published
+#             (tool/depot/publish) into build/arm_v8a/var/mueslios_depot/public
+#   serve     python3 http.server on 127.0.0.1:8580 over that public dir
+#             (http://10.0.2.2:8580 in the Qemu guest), pid file
+#   stop      kill the server
+#   tamper    flip a byte in the published pkg archive (the .sig stays)
+#   untamper  restore it
+#
+# Everything generated (key, public dir, pid file, server log) lives under
+# build/arm_v8a/var/mueslios_depot, the archives in <genode>/depot/mueslitest.
+# GNUPGHOME is private to that dir, ~/.gnupg is never touched.
+#
+
+set -euo pipefail
+
+genode_dir=$(realpath "$(dirname "$0")/../../..")
+var_dir=$genode_dir/build/arm_v8a/var/mueslios_depot
+public_dir=$var_dir/public
+pubkey=$var_dir/mueslitest.pubkey
+pid_file=$var_dir/server.pid
+tamper_backup=$var_dir/tamper.orig
+depot_dir=$genode_dir/depot
+
+user=mueslitest
+key_uid="MüesliOS test depot <mueslitest@localhost>"
+guest_url=http://10.0.2.2:8580
+port=8580
+
+export GNUPGHOME=$var_dir/gnupg
+
+version=$(sed -n 's/^proc sculpt_version { } { return "\(.*\)" }$/\1/p' \
+              "$genode_dir/repos/gems/run/sculpt.run")
+
+die() { echo "mueslios_depot: $*" >&2; exit 1; }
+
+[ -n "$version" ] || die "no sculpt_version in repos/gems/run/sculpt.run"
+
+pkgs="muesli_hello muesli_fs muesli_bundle"
+
+pkg_version() { cut -d' ' -f1 "$genode_dir/repos/muesli/recipes/pkg/${1:-muesli_hello}/hash"; }
+
+# second version of the pkg muesli_hello and of its src/bin archive
+second_version() { echo "$(pkg_version muesli_hello)-v2"; }
+
+src_version() { cut -d' ' -f1 "$genode_dir/repos/muesli/recipes/src/muesli_hello/hash"; }
+
+
+#
+# Copy the pkg muesli_hello with its own archive as version '<v>-v2', the
+# pkg lists the copy of the archive. Copies of the archives' content: no
+# depot tool builds them, they are only published.
+#
+gen_second_version()
+{
+	local src_v; src_v=$(src_version)
+	local pkg_v; pkg_v=$(pkg_version muesli_hello)
+	local dir
+	for dir in src/muesli_hello bin/arm_v8a/muesli_hello; do
+		rm -rf "$depot_dir/$user/$dir/$src_v-v2"
+		cp -a "$depot_dir/$user/$dir/$src_v" "$depot_dir/$user/$dir/$src_v-v2"
+	done
+	dir=$depot_dir/$user/pkg/muesli_hello
+	rm -rf "$dir/$pkg_v-v2"
+	cp -a "$dir/$pkg_v" "$dir/$pkg_v-v2"
+	sed -i "s#^$user/src/muesli_hello/$src_v\$#$user/src/muesli_hello/$src_v-v2#" \
+		"$dir/$pkg_v-v2/archives"
+	grep -qx "$user/src/muesli_hello/$src_v-v2" "$dir/$pkg_v-v2/archives" ||
+		die "second version: no src archive in $dir/$pkg_v-v2/archives"
+}
+
+pkg_archive() { echo "$public_dir/$user/pkg/muesli_hello/$(pkg_version).tar.xz"; }
+
+server_running()
+{
+	[ -f "$pid_file" ] || return 1
+	local pid; pid=$(cat "$pid_file")
+	kill -0 "$pid" 2>/dev/null && grep -q http.server "/proc/$pid/cmdline" 2>/dev/null
+}
+
+
+gen_key()
+{
+	mkdir -p -m 700 "$GNUPGHOME"
+	if ! gpg --batch --list-secret-keys "$key_uid" > /dev/null 2>&1; then
+		gpg --batch --pinentry-mode loopback --passphrase '' \
+		    --quick-gen-key "$key_uid" rsa4096 sign never
+	fi
+	gpg --batch --armor --export "$key_uid" > "$pubkey"
+}
+
+
+cmd_untamper()
+{
+	[ -f "$tamper_backup" ] || return 0
+	mv "$tamper_backup" "$(pkg_archive)"
+	echo "untampered $(pkg_archive)"
+}
+
+
+cmd_build()
+{
+	mkdir -p "$var_dir"
+	gen_key
+
+	mkdir -p "$depot_dir/$user"
+	echo "$guest_url" > "$depot_dir/$user/download"
+	cp "$pubkey" "$depot_dir/$user/pubkey"
+
+	local pkg
+	make -C "$genode_dir" -f tool/depot/create -j16 UPDATE_VERSIONS=1 \
+	     $(for pkg in $pkgs; do echo "$user/pkg/arm_v8a/$pkg"; done)
+
+	gen_second_version
+
+	# index in the grammar of repos/gems/run/sculpt/index
+	mkdir -p "$depot_dir/$user/index"
+	cat > "$depot_dir/$user/index/$version" <<-EOF
+	index
+	+ supports | arch: arm_v8a
+
+	+ index Tests
+	  + pkg | path: $user/pkg/muesli_hello/$(pkg_version muesli_hello) | info: MüesliOS test package
+	  + pkg | path: $user/pkg/muesli_fs/$(pkg_version muesli_fs) | info: MüesliOS test file system
+	  + pkg | path: $user/pkg/muesli_bundle/$(pkg_version muesli_bundle) | info: MüesliOS test nested pkg
+	-
+	EOF
+
+	#
+	# The depot tools look up '<user>/pubkey' only in the 'sculpt/depot'
+	# dirs of the repositories, so the depot user is added as an extra
+	# repository that is generated here and never committed.
+	#
+	local rep_dir=$var_dir/rep
+	mkdir -p "$rep_dir/sculpt/depot"
+	ln -sfn "$depot_dir/$user" "$rep_dir/sculpt/depot/$user"
+	local repositories
+	repositories="$(find "$genode_dir/repos" -follow -mindepth 1 -maxdepth 1 -type d | tr '\n' ' ')$rep_dir"
+
+	cmd_untamper
+	make -C "$genode_dir" -f tool/depot/publish XZ_THREADS=0 \
+	     PUBLIC_DIR="$public_dir" REPOSITORIES="$repositories" \
+	     $(for pkg in $pkgs; do echo "$user/pkg/arm_v8a/$pkg/$(pkg_version $pkg)"; done) \
+	     "$user/pkg/arm_v8a/muesli_hello/$(second_version)" \
+	     "$user/index/$version"
+
+	# the signing ran through a gpg-agent of the private GNUPGHOME
+	gpgconf --kill gpg-agent
+
+	echo "published to $public_dir, pubkey $pubkey"
+}
+
+
+cmd_serve()
+{
+	if server_running; then
+		echo "server already running (pid $(cat "$pid_file"))"; return 0; fi
+	[ -d "$public_dir/$user" ] || die "nothing published, run 'build' first"
+
+	(cd "$var_dir" && exec python3 -I -m http.server "$port" \
+	                       --bind 127.0.0.1 --directory "$public_dir") \
+		< /dev/null > "$var_dir/server.log" 2>&1 &
+	echo $! > "$pid_file"
+
+	for _ in $(seq 50); do
+		if curl -sf -o /dev/null "http://127.0.0.1:$port/$user/"; then
+			echo "serving $public_dir on http://127.0.0.1:$port (pid $(cat "$pid_file"))"
+			return 0
+		fi
+		server_running || break
+		sleep 0.1
+	done
+	cmd_stop > /dev/null
+	cat "$var_dir/server.log" >&2
+	die "server did not start"
+}
+
+
+cmd_stop()
+{
+	if server_running; then
+		local pid; pid=$(cat "$pid_file")
+		kill "$pid"
+		for _ in $(seq 50); do
+			kill -0 "$pid" 2>/dev/null || break
+			sleep 0.1
+		done
+		kill -9 "$pid" 2>/dev/null || true
+		echo "stopped server (pid $pid)"
+	fi
+	rm -f "$pid_file"
+}
+
+
+cmd_tamper()
+{
+	local archive; archive=$(pkg_archive)
+	[ -f "$archive" ] || die "missing $archive, run 'build' first"
+
+	# a second tamper would flip the byte back
+	[ -f "$tamper_backup" ] && { echo "already tampered"; return 0; }
+
+	cp "$archive" "$tamper_backup"
+	python3 -I -c '
+import sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+data[len(data) // 2] ^= 0xff
+open(path, "wb").write(data)' "$archive"
+	echo "tampered $archive"
+}
+
+
+case "${1:-}" in
+build)    cmd_build    ;;
+serve)    cmd_serve    ;;
+stop)     cmd_stop     ;;
+tamper)   cmd_tamper   ;;
+untamper) cmd_untamper ;;
+*)        echo "usage: $0 build|serve|stop|tamper|untamper" >&2; exit 2 ;;
+esac

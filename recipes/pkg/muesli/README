@@ -5,7 +5,10 @@ structure of Sculpt OS and a command line (lf) over adb in place of the
 Leitzentrale GUI. It is the headless subset of pkg/sculpt: the static
 init (report_rom, model fs, depot_deploy, monitor), the children of the
 'muesli' option (model, report, network, ram_fs, depot, depot_rom, the
-queries), and the shell (bash, vim).
+queries), the shell (bash, vim), Sculpt's download chain
+(pkg/depot_download, vfs_lxip), which Chacheli starts as the child
+'update' to download from depot providers, and depot_remove, its child
+that removes uninstalled packages from the depot.
 
 Built by repos/gems/run/sculpt.run through run/mueslios_linux, which
 selects this pkg in place of pkg/sculpt.

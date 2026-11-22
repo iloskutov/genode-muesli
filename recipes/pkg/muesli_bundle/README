@@ -1,0 +1,8 @@
+Test package of the MüesliOS test depot
+
+A pkg that lists another pkg, muesli_hello, and no archive of its own:
+its child runs muesli_hello's binary from the archives of the nested pkg
+(depot_query follows pkg entries). For the checks of 'lf depot clean'
+and 'lf depot uninstall' that a nested pkg stays while a pkg lists it.
+Published by repos/muesli/tool/mueslios_depot under the test
+depot user 'mueslitest'.
