@@ -17,6 +17,7 @@
 /* local includes */
 #include <args.h>
 #include <components.h>
+#include <log.h>
 
 namespace Loeffeli {
 
@@ -32,6 +33,9 @@ namespace Loeffeli {
 		{ "components", Components::synopsis,
 		  "children of the runtime: state, RAM, caps, who relies on whom;\n      restart one, remove one of the deploy",
 		  Components::command },
+		{ "log", Log::synopsis,
+		  "the last lines (default 50) of the system log, -f follows it",
+		  Log::command },
 	};
 
 	static void print_help(FILE *out)
