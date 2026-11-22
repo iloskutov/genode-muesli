@@ -30,6 +30,7 @@ config | prio_levels: 16
   + service ROM
   + service PD
   + service TRACE
+  + service Cpu_control
 
 + default-route
   + service LOG | + parent
@@ -52,6 +53,7 @@ config | prio_levels: 16
   + route
     + service Timer  | + child timer
     + service TRACE  | + parent | label:
+    + service Cpu_control | + parent
     + any-service    | + parent
 
 + start cpu_phases | priority: -11 | caps: 120 | ram: 2M

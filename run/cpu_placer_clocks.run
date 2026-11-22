@@ -35,6 +35,7 @@ config | prio_levels: 16
   + service CPU
   + service ROM
   + service TRACE
+  + service Cpu_control
 
 + default | caps: 100 | ram: 1M
 
@@ -74,6 +75,7 @@ config | prio_levels: 16
       + thread | name: phases | policy: performance
   + route
     + service TRACE  | + parent | label:
+    + service Cpu_control | + parent
     + service Report | + child report_rom
     + service ROM | label: cpufreq | + child report_rom
     + any-service

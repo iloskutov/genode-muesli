@@ -34,7 +34,7 @@
 #include <base/thread.h>
 #include <os/reporter.h>
 #include <timer_session/connection.h>
-#include <trace_session/cpu_stats.h>
+#include <cpu_control_session/cpu_stats.h>
 
 #include "governor.h"
 #include "performance.h"
@@ -56,7 +56,7 @@ namespace Cpu_placer {
  */
 struct Cpu_placer::Idle_view
 {
-	enum { MAX_CPUS = Trace::Cpu_stats::MAX_CPUS };
+	enum { MAX_CPUS = Cpu_control::Cpu_stats::MAX_CPUS };
 
 	Constructible<Attached_dataspace> _ds { };
 
@@ -107,7 +107,7 @@ struct Cpu_placer::Idle_view
 		if (!valid())
 			return;
 
-		Trace::Cpu_stats const &stats = *_ds->local_addr<Trace::Cpu_stats const>();
+		Cpu_control::Cpu_stats const &stats = *_ds->local_addr<Cpu_control::Cpu_stats const>();
 
 		uint64_t const now = _counter();
 		uint64_t const elapsed = now - _last_now;

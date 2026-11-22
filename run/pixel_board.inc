@@ -180,7 +180,7 @@ proc pixel_platform_node { drivers } {
 # the phone (run/cpu_capacity_pixel of the WIP tree, 2026-10-17), the
 # clusters of the platform driver; without a temperature, mid and big stay
 # below their highest clocks. Threads start on CPU 0, cpu_placer moves them
-# by their load. It needs the parent's TRACE service.
+# by their load. It needs the parent's TRACE and Cpu_control services.
 #
 proc pixel_cpu_placer_node { } {
 	return {
@@ -195,6 +195,7 @@ proc pixel_cpu_placer_node { } {
     + component | label_prefix: | policy: performance
   + route
     + service TRACE  | + parent | label:
+    + service Cpu_control | + parent
     + service ROM    | label: cpufreq | + child report_rom
     + service Report | + child report_rom
     + service Timer  | + child timer

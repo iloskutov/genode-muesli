@@ -62,6 +62,7 @@ proc placer_nodes { } {
     + component | label_prefix: | policy: performance
   + route
     + service TRACE  | + parent | label:
+    + service Cpu_control | + parent
     + service ROM    | label: cpufreq | + child report_rom
     + service Report | + child report_rom
     + service Timer  | + child timer
@@ -96,6 +97,7 @@ config
   + service IRQ
   + service IO_MEM
   + service TRACE
+  + service Cpu_control
 
 + default | caps: 100 | ram: 1M
 

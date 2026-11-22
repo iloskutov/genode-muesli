@@ -31,7 +31,8 @@ proc gui_parent_provides { } {
 	return {
   + service IRQ
   + service IO_MEM
-  + service TRACE}
+  + service TRACE
+  + service Cpu_control}
 }
 
 

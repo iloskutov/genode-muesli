@@ -1,8 +1,10 @@
 The CPU placer moves threads between the CPUs of a system with core
 classes of different capacity, e.g. little, mid and big cores, and sets
 the clocks of the CPU clusters. base-hw keeps a thread on its CPU until
-someone moves it; the placer does that, through its TRACE session. No
-session of another component goes through the placer, so init's
+someone moves it; the placer does that, through core's Cpu_control
+service (base-hw), naming a thread by its CPU session's label and its
+name as its TRACE session reports them. No session of another component
+goes through the placer, so init's
 priorities and the kernel's scheduling groups stay as they are.
 
 Placement and clocks are one controller, so that a thread that moves to
@@ -11,9 +13,9 @@ lowest clock is slower than a little one at its highest), and a thermal
 cap makes the capped class smaller for the placement.
 
 Every period ('period_ms', 20 ms) the placer takes the busy share of each
-CPU from the kernel's idle records ('Trace::Cpu_stats', handed out to a
-TRACE session with global reach only): reading them costs no call and
-wakes no CPU. Without them (other kernels), it reads the execution time of
+CPU from the kernel's idle records ('Cpu_control::Cpu_stats', handed
+out by the Cpu_control session): reading them costs no call and wakes no
+CPU. Without them (other kernels), it reads the execution time of
 every thread each period instead. From the busy share of the busiest CPU
 of each cluster it decides the cluster's clock (governor.h):
 the clock at which that share would be 'margin_percent' of the cluster,
@@ -107,10 +109,12 @@ jump), 'throttle_c' (85), 'restore_c' (75), 'critical_c' (100),
 Routes: the ROM 'cpufreq' from the driver's report, the report
 'cpufreq_request' to the driver's ROM of that name.
 
-The TRACE session needs an empty label to see all threads:
+The TRACE session needs an empty label to see all threads, the
+Cpu_control session gives control over all of them:
 
 ! + route
-!   + service TRACE | + parent | label:
+!   + service TRACE       | + parent | label:
+!   + service Cpu_control | + parent
 
 Known limit: with measurement noise, a slow trickle of moves between
 classes remains in about 1 % of random thread sets (test/test_noise.cc).

@@ -14,6 +14,7 @@
 #include <base/heap.h>
 #include <base/node.h>
 #include <trace_session/connection.h>
+#include <cpu_control_session/connection.h>
 #include <util/list.h>
 #include <util/reconstructible.h>
 
@@ -81,6 +82,9 @@ class Cpu_placer::Cpu_times : Noncopyable
 
 		Constructible<Trace::Connection> _trace { };
 
+		/* moves the threads, hands out the kernel's CPU idle records */
+		Cpu_control::Connection _cpu_control { _env };
+
 		List<Thread_sample> _samples { };
 
 		/* last sample */
@@ -140,10 +144,9 @@ class Cpu_placer::Cpu_times : Noncopyable
 
 		/**
 		 * The kernel's idle records of the CPUs, invalid if there are none
-		 * (see 'Trace::Cpu_stats'); a new session after 'generation' changed
-		 * hands out a new capability
+		 * (see 'Cpu_control::Cpu_stats')
 		 */
-		Dataspace_capability cpu_stats() { return _trace->cpu_stats(); }
+		Dataspace_capability cpu_stats() { return _cpu_control.cpu_stats(); }
 
 		void for_each(auto const &fn) const
 		{
@@ -181,13 +184,23 @@ class Cpu_placer::Cpu_times : Noncopyable
 		unsigned cpu_window_busy_permille(unsigned const cpu) const {
 			return cpu < MAX_CPUS ? _busy(_last_win_period[cpu], _last_win_idle[cpu]) : 0; }
 
-		using Move_result = Trace::Session::Affinity_result;
+		using Move_result = Cpu_control::Session::Affinity_result;
 
 		/**
 		 * Move a thread to another CPU
+		 *
+		 * Core's Cpu_control service names the thread by the label of its
+		 * CPU session and its name, as the TRACE session reports them.
 		 */
-		Move_result move(Subject_id const id, unsigned const cpu) {
-			return _trace->affinity(id, Affinity::Location(int(cpu), 0, 1, 1)); }
+		Move_result move(Subject_id const id, unsigned const cpu)
+		{
+			Thread_sample const * const s = _lookup(id);
+			if (!s)
+				return Move_result::INVALID_THREAD;
+
+			return _cpu_control.affinity(s->label, s->name,
+			                             Affinity::Location(int(cpu), 0, 1, 1));
+		}
 
 		/**
 		 * Busiest thread of a CPU in the last complete window, or nullptr
