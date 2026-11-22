@@ -1,0 +1,122 @@
+#
+# extent_block on Linux: the reservation file (dual boot) and the header
+# over all of userdata (Müesli only)
+#
+# 'tool/extent_header images' makes one 128 MiB 'userdata' per case, every
+# block carrying its own number; 'vfs_block' serves each through 'lx_fs'
+# with 4 KiB blocks, one extent_block per case scans it:
+#
+#   file       a valid header, the file's extents out of disk order
+#   stale      the same, plus a header copy that names another block
+#   two        two valid headers: not served
+#   listcrc    the extent list damaged: not served
+#   outside    an extent past the end: not served
+#   overlap    two extents overlap: not served
+#   none       no header: not served
+#   whole      a header at block 0, one extent over the image (Müesli only)
+#
+# test-extent_block writes and reads every block of the three served
+# stores; afterwards 'extent_header verify' checks on the host that each
+# block landed at the file's place and every other block is unchanged.
+#
+#   make run/extent_block_linux KERNEL=linux BOARD=linux
+#
+
+assert {[have_spec linux]}
+
+source [genode_dir]/repos/muesli/run/extent_block.inc
+
+build {
+	core init timer lib/ld lib/vfs
+	server/lx_fs server/vfs_block server/report_rom
+	server/extent_block test/extent_block
+}
+
+create_boot_directory
+
+set tool   [genode_dir]/repos/muesli/tool/extent_header
+set images [run_dir]/genode/images
+
+set cases       { file stale two listcrc outside overlap none whole }
+set served      { file stale whole }
+
+set policies ""
+set starts   ""
+foreach c $cases {
+	append policies "    + policy | label: eb_$c -> $c | file: /$c.img | block_size: 4096 | writeable: yes\n"
+	append starts [extent_block_start eb_$c $c vfs_block]
+}
+foreach c $served {
+	append starts [extent_block_test_start test_$c eb_$c 0]
+}
+
+install_config [subst {
+config
++ parent-provides
+  + service ROM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+
++ default | caps: 100 | ram: 1M
+
++ default-route
+  + any-service
+    + parent
+    + any-child
+
++ start timer
+  + provides | + service Timer
+
++ start lx_fs | caps: 200 | ram: 4M | ld: no
+  + provides | + service File_system
+  + config
+    + default-policy | root: /images | writeable: yes
+
++ start vfs_block | caps: 200 | ram: 16M
+  + provides | + service Block
+  + config
+    + vfs | + fs | buffer_size: 1M
+$policies
+[extent_block_report_start]
+$starts
+-
+}]
+
+build_boot_image [build_artifacts]
+
+exec rm -rf $images
+exec $tool images $images
+
+run_genode_until {(test-extent_block: (PASS|FAIL)[^\n]*\n.*){3}} 300
+
+#
+# Every case says what it found
+#
+set expected {
+	eb_file      {store: file, header at block 5120, generation 3, 5 extents, 4025 blocks}
+	eb_stale     {store: file, header at block 5120, generation 3, 5 extents, 4025 blocks}
+	eb_two       {store: not served \(2 valid headers\)}
+	eb_listcrc   {store: not served \(no valid header\)}
+	eb_outside   {store: not served \(no valid header\)}
+	eb_overlap   {store: not served \(no valid header\)}
+	eb_none      {store: not served \(no header\)}
+	eb_whole     {store: whole, header at block 0, generation 2, 1 extents, 32256 blocks}
+}
+foreach {name line} $expected {
+	if {![regexp "\\\[init -> $name\\\] \[^\n\]*$line" $output]} {
+		puts stderr "$name: expected '$line'"
+		exit 1 }
+}
+
+if {[regexp {test-extent_block: FAIL} $output]} {
+	puts stderr "test-extent_block failed"
+	exit 1 }
+
+if {[catch { exec $tool verify $images } result]} {
+	puts stderr $result
+	exit 1 }
+puts $result
+
+exec rm -rf $images

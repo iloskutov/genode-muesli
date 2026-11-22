@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+#
+# Extent header of Müesli's reservation file
+# (include/mueslios/extent_header.h)
+#
+#   extent_header header --fiemap <file> [--generation N] --out <file>
+#
+#     The header and the extent list (the first blocks of the file's header
+#     area) from the output of 'f2fs_io fiemap 0 <len> <file>' on the phone.
+#     Prints where they go: block 'self' of userdata, e.g.
+#       dd if=<out> of=/dev/block/by-name/userdata bs=4096 seek=<self> conv=notrunc,fsync
+#
+#   extent_header images <dir>
+#   extent_header verify <dir>
+#
+#     The disk images of run/extent_block_linux and the check of them after
+#     the run: what the test wrote to the store is at the file's blocks,
+#     every other block is unchanged.
+#
+# SPDX-License-Identifier: MIT
+#
+
+import argparse, json, os, re, struct, sys
+
+BLOCK       = 4096
+AREA_BLOCKS = 512
+MAGIC       = b"MUESLI-EXTENTS\0\0"
+MAX_EXTENTS = (AREA_BLOCKS - 1) * BLOCK // 16
+
+
+def crc32c(data, crc=0):
+    crc ^= 0xffffffff
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0x82f63b78 & -(crc & 1))
+    return crc ^ 0xffffffff
+
+
+assert crc32c(b"123456789") == 0xe3069283
+
+
+def header_area(extents, generation):
+    """header block + extent list for 'extents' [(start, length)] in file order"""
+    assert 1 <= len(extents) <= MAX_EXTENTS
+    lst = b"".join(struct.pack("<QQ", s, l) for s, l in extents)
+    head = MAGIC + struct.pack("<IIQQIIQI", 1, BLOCK, generation, extents[0][0],
+                               len(extents), AREA_BLOCKS,
+                               sum(l for _, l in extents), crc32c(lst))
+    head += struct.pack("<I", crc32c(head))
+    head += bytes(BLOCK - len(head))
+    lst  += bytes(-len(lst) % BLOCK)
+    return head + lst
+
+
+# f2fs_io fiemap: "[<n>]\t<logical> <physical> <length> <flags>", hex, bytes
+FIEMAP_LINE = re.compile(r"^\s*(?:\d+\s+)?([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s*$")
+
+FE_LAST, FE_UNKNOWN, FE_DELALLOC, FE_ENCODED, FE_UNWRITTEN = 0x1, 0x2, 0x4, 0x8, 0x800
+
+
+def extents_from_fiemap(text):
+    raw = []
+    for line in text.splitlines():
+        m = FIEMAP_LINE.match(line)
+        if m:
+            raw.append(tuple(int(x, 16) for x in m.groups()))
+    if not raw:
+        sys.exit("no extents in the fiemap output")
+
+    raw.sort()
+    extents, logical = [], 0
+    for lo, phys, length, flags in raw:
+        if flags & (FE_UNKNOWN | FE_DELALLOC | FE_ENCODED):
+            sys.exit(f"extent at {lo:#x} has flags {flags:#x}: no fixed place on disk")
+        if flags & FE_UNWRITTEN:
+            print(f"note: extent at {lo:#x} is unwritten (flags {flags:#x})", file=sys.stderr)
+        if lo != logical:
+            sys.exit(f"hole in the file at byte {logical:#x}")
+        if phys % BLOCK or length % BLOCK:
+            sys.exit(f"extent at {lo:#x} not in whole blocks")
+        start, n = phys // BLOCK, length // BLOCK
+        if extents and extents[-1][0] + extents[-1][1] == start:
+            extents[-1] = (extents[-1][0], extents[-1][1] + n)
+        else:
+            extents.append((start, n))
+        logical += length
+    return extents
+
+
+def cmd_header(args):
+    with open(args.fiemap) as f:
+        extents = extents_from_fiemap(f.read())
+
+    first = extents[0]
+    if first[0] % AREA_BLOCKS:
+        print(f"warning: the file starts at block {first[0]}, not on 2 MiB", file=sys.stderr)
+    if first[1] < AREA_BLOCKS:
+        sys.exit("the first extent does not cover the header area (2 MiB)")
+
+    area = header_area(extents, args.generation)
+    with open(args.out, "wb") as f:
+        f.write(area)
+
+    blocks = sum(n for _, n in extents)
+    print(f"{len(extents)} extents, {blocks} blocks ({blocks * BLOCK / 2**30:.2f} GiB), "
+          f"store {blocks - AREA_BLOCKS} blocks, generation {args.generation}")
+    print(f"dd if={os.path.basename(args.out)} of=/dev/block/by-name/userdata "
+          f"bs={BLOCK} seek={first[0]} conv=notrunc,fsync")
+
+
+#
+# Test images of run/extent_block_linux
+#
+# Each image is a 'userdata' of DEVICE_BLOCKS whose blocks all carry their
+# own number ('background'). The file's extents are given out of disk
+# order, so the store crosses several of them in one request.
+#
+
+DEVICE_BLOCKS = 64 * AREA_BLOCKS     # 128 MiB
+
+FILE_EXTENTS = [                     # (start, length) in file order
+    (10 * AREA_BLOCKS, AREA_BLOCKS + 100),
+    (40 * AREA_BLOCKS + 3, 900),
+    (20 * AREA_BLOCKS, 2 * AREA_BLOCKS),
+    (50 * AREA_BLOCKS + 7, 1),
+    (30 * AREA_BLOCKS + 11, 2000),
+]
+
+
+def background(block):
+    return struct.pack("<QQ", block, 0x6267726f756e6421) * (BLOCK // 16)
+
+
+def image_cases():
+    file_ext = FILE_EXTENTS
+    other    = [(60 * AREA_BLOCKS, AREA_BLOCKS + 10)]
+    outside  = [(5 * AREA_BLOCKS, AREA_BLOCKS), (DEVICE_BLOCKS - 4, 8)]
+    overlap  = [(5 * AREA_BLOCKS, AREA_BLOCKS + 20), (5 * AREA_BLOCKS + 10, 30)]
+    return {
+        # name: (headers [(extents, generation, corrupt)], valid file or None)
+        "file":      ([(file_ext, 3, None)], file_ext),
+        "two":       ([(file_ext, 3, None), (other, 4, None)], None),
+        "listcrc":   ([(file_ext, 3, "list")], None),
+        "outside":   ([(outside, 1, None)], None),
+        "overlap":   ([(overlap, 1, None)], None),
+        "stale":     ([(file_ext, 3, None), (other, 9, "self")], file_ext),
+        "none":      ([], None),
+        "whole":     ([([(0, DEVICE_BLOCKS)], 2, None)], [(0, DEVICE_BLOCKS)]),
+    }
+
+
+def write_image(path, headers):
+    with open(path, "wb") as f:
+        for b in range(DEVICE_BLOCKS):
+            f.write(background(b))
+        for extents, generation, corrupt in headers:
+            area = bytearray(header_area(extents, generation))
+            if corrupt == "list":
+                area[BLOCK + 3] ^= 0xff
+            at = extents[0][0]
+            if corrupt == "self":
+                # a copy of a header elsewhere: names another block
+                at = extents[0][0] + AREA_BLOCKS
+            f.seek(at * BLOCK)
+            f.write(area)
+
+
+def cmd_images(args):
+    os.makedirs(args.dir, exist_ok=True)
+    for name, (headers, _) in image_cases().items():
+        write_image(os.path.join(args.dir, name + ".img"), headers)
+    print(f"images in {args.dir}")
+
+
+def store_block(n):
+    """content the test writes to block 'n' of the store"""
+    return struct.pack("<QQ", n, 0x73746f7265217e7e) * (BLOCK // 16)
+
+
+def cmd_verify(args):
+    failures = 0
+    for name, (headers, valid) in image_cases().items():
+        path = os.path.join(args.dir, name + ".img")
+        if valid:
+            mapping, file_block = {}, 0
+            for start, n in valid:
+                for i in range(n):
+                    if file_block >= AREA_BLOCKS:
+                        mapping[start + i] = file_block - AREA_BLOCKS
+                    file_block += 1
+        else:
+            mapping = {}
+
+        tmp = path + ".expected"
+        write_image(tmp, headers)
+        with open(tmp, "rb") as f:
+            expected = f.read()
+        os.unlink(tmp)
+
+        with open(path, "rb") as f:
+            got = f.read()
+
+        bad = 0
+        for b in range(DEVICE_BLOCKS):
+            want = store_block(mapping[b]) if b in mapping else expected[b * BLOCK:(b + 1) * BLOCK]
+            if got[b * BLOCK:(b + 1) * BLOCK] != want:
+                if bad < 5:
+                    print(f"{name}: block {b} differs"
+                          + (f" (store block {mapping[b]})" if b in mapping else " (not the store)"))
+                bad += 1
+        print(f"{name}: {'OK' if not bad else f'{bad} blocks wrong'}"
+              f" ({len(mapping)} store blocks)")
+        failures += bad != 0
+    sys.exit(1 if failures else 0)
+
+
+def main():
+    p = argparse.ArgumentParser(description="extent header of Müesli's reservation file")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    h = sub.add_parser("header")
+    h.add_argument("--fiemap", required=True)
+    h.add_argument("--generation", type=int, default=1)
+    h.add_argument("--out", required=True)
+    h.set_defaults(fn=cmd_header)
+
+    i = sub.add_parser("images")
+    i.add_argument("dir")
+    i.set_defaults(fn=cmd_images)
+
+    v = sub.add_parser("verify")
+    v.add_argument("dir")
+    v.set_defaults(fn=cmd_verify)
+
+    args = p.parse_args()
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()
