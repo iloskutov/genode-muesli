@@ -1,0 +1,98 @@
+#
+# MüesliOS base in Qemu
+#
+# Built by Sculpt's own repos/gems/run/sculpt.run from
+# sculpt/mueslios-virt_qemu_arm_v8a.sculpt: the static init of Sculpt, the
+# runtime with the options board, muesli (the headless part of Sculpt's
+# option, Chacheli), managed and adb_tcp. The base pkg is pkg/muesli in
+# place of pkg/sculpt, which needs much that MüesliOS does not (the GUI,
+# rump, tclsh); the run script swaps it, so sculpt.run stays as it is.
+#
+# Two network cards: nic0 stands for the phone's USB cable, Qemu forwards
+# only the PC's port 6555 to it (restrict=on: no other traffic), and the
+# router forwards it to tcp_adb, which trusts the PC's ~/.android/adbkey.pub
+# (ADB_KEY names another file); nic1 stands for the Wi-Fi, Qemu's user
+# network with internet, its driver is off. Once the runtime is up,
+# tool/mueslios_check runs against 127.0.0.1:6555 and the run fails unless
+# all its checks pass.
+#
+#   cd build/arm_v8a && make run/mueslios_qemu KERNEL=hw BOARD=virt_qemu_arm_v8a
+#
+# With --depot-auto-update in RUN_OPT, the depot archives are built as
+# needed; the ports bash, coreutils, vim and ncurses must be prepared.
+# LOG=core in the environment sends the log of the runtime's children to
+# the serial line instead of /report/log.
+#
+
+assert {[have_spec arm_v8a]}
+assert {[have_include power_on/qemu]}
+
+set ::env(SCULPT) mueslios
+
+#
+# Recipes of the shell (repos/ports) and of pkgs that Sculpt's depot index
+# lists (bsd_audio of dde_bsd), for the run tool and the depot tool
+#
+foreach repo { ports dde_bsd } {
+	if {[lsearch $repositories [genode_dir]/repos/$repo] < 0} {
+		lappend repositories [genode_dir]/repos/$repo } }
+set ::env(REPOSITORIES) [join $repositories " "]
+
+#
+# pkg/muesli in place of pkg/sculpt
+#
+rename import_from_depot import_from_depot_of_sculpt
+proc import_from_depot { args } {
+	import_from_depot_of_sculpt {*}[lmap archive $args {
+		regsub {/pkg/sculpt$} $archive {/pkg/muesli} }] }
+
+#
+# The key of the PC's adb, the only one tcp_adb trusts, as boot module
+# 'adb_keys', written before sculpt.run packs the boot image
+#
+set adb_key [file join $::env(HOME) .android adbkey.pub]
+if {[info exists ::env(ADB_KEY)]} { set adb_key $::env(ADB_KEY) }
+if {![file exists $adb_key]} {
+	puts stderr "Error: no adb key '$adb_key' (run 'adb start-server' once to create it)"
+	exit 1 }
+
+rename build_boot_image build_boot_image_without_adb_keys
+proc build_boot_image { args } {
+	set fd [open $::adb_key r]
+	set key [string trim [read $fd]]
+	close $fd
+	set fd [open [run_dir]/genode/adb_keys w]
+	puts $fd $key
+	close $fd
+	build_boot_image_without_adb_keys {*}$args
+}
+
+source [genode_dir]/repos/gems/run/sculpt.run
+
+#
+# nic0 (virtio-mmio bus 0, the board's network card): only the PC's port
+# 6555 to the guest's 5555; nic1: the internet
+#
+append qemu_args " -nographic"
+append qemu_args " -netdev user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:6555-:5555"
+append qemu_args " -netdev user,id=net1"
+append qemu_args " -device virtio-net-device,bus=virtio-mmio-bus.4,netdev=net1"
+
+run_genode_until {\[init -> runtime\] monitor ready} 120
+
+spawn [genode_dir]/repos/muesli/tool/mueslios_check 127.0.0.1:6555
+set check_spawn_id $spawn_id
+set timeout 300
+expect {
+	-i $check_spawn_id  -re {.+} { exp_continue }
+	-i [output_spawn_id] -re {.+} { exp_continue }
+	-i $check_spawn_id  eof { }
+	-i [output_spawn_id] eof { puts stderr "Error: Qemu ended during the check"; exit -3 }
+	timeout { puts stderr "Error: mueslios_check timed out"; exit -2 }
+}
+set failures [lindex [wait -i $check_spawn_id] 3]
+if {$failures != 0} {
+	puts stderr "Error: mueslios_check: $failures check(s) failed"
+	exit 1
+}
+puts "mueslios_check: all checks passed"

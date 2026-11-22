@@ -1,0 +1,117 @@
+option
+
++ child model | binary: init | caps: 300 | ram: 15M | priority: driver
+  + provides
+    + rom
+    + rom vimrc
+    + rom system
+    + fs ro
+    + fs rw
+  + connect
+    + log           | + parent
+    + rom config    | + parent | label: model_config
+    + fs            | + parent | identity: model
+    + rom ld.lib.so | + parent
+    + rom chroot    | + parent
+    + rom fs_rom    | + parent
+
++ child report | binary: init | caps: 1000 | ram: 30M | priority: driver
+  + provides
+    + log
+    + report
+    + rom
+    + rom global_keys/capslock
+    + fs
+  + connect
+    + log                    | + parent
+    + rom runtime_config     | + parent      | label: config
+    + rom runtime_state      | + parent      | label: state
+    + rom kernel_log         | + parent      | label: kernel_log
+    + rom core_log           | + parent      | label: core_log
+    + rom config             | + child model | label: child/report
+    + rom ld.lib.so          | + parent
+    + rom vfs.lib.so         | + parent
+    + rom vfs_ram_log.lib.so | + parent
+    + rom libc.lib.so        | + parent
+    + rom libm.lib.so        | + parent
+    + rom vfs                | + parent
+    + rom log_core           | + parent
+    + rom file_terminal      | + parent
+    + rom terminal_log       | + parent
+    + rom fs_rom             | + parent
+    + rom fs_report          | + parent
+
++ child network | binary: nic_router | ram: 10M | caps: 300
+  + provides
+    + nic
+    + uplink
+  + connect
+    + rom nic_router | + parent      | . no anchor in graph
+    + rom config     | + child model | label: child/network
+    + report         | + child report
+
++ child ram_fs | binary: vfs | ram: 256M | caps: 300 | priority: media
+  + provides | + fs
+  + connect
+    + rom vfs.lib.so | + parent | label: vfs.lib.so
+    + rom config     | + child model | label: child/ram_fs
+    + rom            | + parent
+
++ child model_query | binary: fs_query  | ram: 2M | caps: 200
+  + config | query: rom
+    + vfs | + fs
+    + query | path: /option
+    + query | path: /presets | content: yes
+  + connect
+    + rom vfs.lib.so | + parent | label: vfs.lib.so
+    + report         | + child report
+    + fs             | + child model | identity: ro
+
++ child depot | binary: chroot | ram: 2M | caps: 100
+  + config | + default-policy | path: /depot
+  + provides | + fs
+  + connect | + fs | + child default_fs_rw
+
++ child depot_rom | binary: cached_fs_rom | ram: 64M | caps: 200 | version: 1
+  + config
+  + provides | + rom
+  + connect
+    + fs | + child depot
+    + rm | + parent
+
++ child dynamic_depot_rom | binary: fs_rom | ram: 8M | caps: 200 | version: 1
+  + config
+  + provides | + rom
+  + connect
+    + fs | + child depot
+    + rm | + parent
+
++ child blueprint_query | binary: depot_query | ram: 2M | caps: 200
+  + config | query: rom
+    + vfs | + dir depot | + fs
+  + connect
+    + fs               | + child depot
+    + rom vfs.lib.so   | + parent | label: vfs.lib.so
+    + rom query        | + parent | label: query
+    + report blueprint | + parent | label: blueprint
+
++ child depot_query | binary: depot_query | ram: 2M | caps: 200
+  + config | query: rom
+    + vfs | + dir depot | + fs
+  + connect
+    + fs             | + child depot
+    + rom vfs.lib.so | + parent | label: vfs.lib.so
+    + rom query      | + child model | label: child/depot_query
+    + report         | + child report
+
++ child chacheli | binary: chacheli | ram: 4M | caps: 200
+  . the headless manager: /model
+  . rw, /report ro; the alias default_fs_rw (to ram_fs or to the file
+  . system of the used partition) is in Chacheli's option
+  . /model/option/managed
+  + connect
+    + fs model  | + child model  | identity: rw
+    + fs report | + child report
+    + report    | + child report
+    + rom       | + parent
+-

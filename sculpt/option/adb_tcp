@@ -1,0 +1,84 @@
+option
+
++ child shell_fs | binary: vfs | ram: 32M | caps: 200
+  + provides | + fs
+  + config
+    + vfs
+      + tar bash-minimal.tar
+      + tar coreutils.tar
+      + tar vim-minimal.tar
+      + dir bin
+        + rom loeffeli
+        + symlink lf | target: loeffeli
+      + dir dev
+        + null
+        + zero
+        + inline rtc | : 2026-01-01 00:00
+        + dir pipe | + pipe
+      + dir tmp | + ram
+    + default-policy | root: / | writeable: yes
+  + connect
+    + rom | + parent
+
++ child shell_rom | binary: cached_fs_rom | ram: 16M | caps: 100
+  + provides | + rom
+  + config
+  + connect
+    + fs | + child shell_fs
+    + rm | + parent
+
++ child tcp_adb | binary: tcp_adb | ram: 160M | caps: 3000
+  . the adb keys are the boot module 'adb_keys' (the PC's adbkey.pub); a
+  . host with another key is asked about through the report auth_request,
+  . which nothing answers yet (no lock screen), so it stays refused
+  + config | port: 5555 | name: mueslios | model: qemu | device: virt
+  |          logcat_file: /report/log
+  | + vfs
+  |   + dir socket | + lwip | dhcp: yes
+  |   + dir dev
+  |     + device | + log
+  |     + jitterentropy random
+  | + libc | socket: /socket | stdout: /dev/log | stderr: /dev/log | rng: /dev/random
+  | + files
+  |   + vfs
+  |     + dir data   | + fs | label: target -> /
+  |     + dir model  | + fs | label: model -> /
+  |     + dir report | + fs | label: report -> /
+  | + auth | keys: /keys/adb_keys
+  |   + vfs
+  |     + dir dev  | + jitterentropy random
+  |     + dir keys | + rom adb_keys
+  | + shell | binary: /bin/bash | ram: 48M | caps: 1000
+  |   + config
+  |   | + libc | stdin: /dev/terminal | stdout: /dev/terminal | stderr: /dev/terminal
+  |   |        pipe: /dev/pipe | rtc: /dev/rtc
+  |   | + vfs
+  |   |   + dir dev | + device | + terminal
+  |   |   + fs | label: shell -> / | buffer_size: 278528
+  |   |   + dir model  | + fs | label: model -> /
+  |   |   + dir report | + fs | label: report -> /
+  |   |   + dir data   | + fs | label: target -> /
+  |   | + env | key: HOME  | value: /
+  |   | + env | key: TERM  | value: screen
+  |   | + env | key: PATH  | value: /bin
+  |   | + env | key: SHELL | value: /bin/bash
+  |   + route
+  |     + service ROM         | label_prefix: /bin | + parent | identity: shell
+  |     + service File_system | label: shell -> /  | + parent | label: shell -> /
+  |     + service File_system | label: model -> /  | + parent | label: model -> /
+  |     + service File_system | label: report -> / | + parent | label: report -> /
+  |     + service File_system | label: target -> / | + parent | label: target -> /
+  |     + any-service         | + parent
+  + connect
+    + nic                               | + child network | label: adb
+    + fs shell                          | + child shell_fs
+    + fs model                          | + child model   | identity: rw
+    + fs report                         | + child report
+    + fs target                         | + child default_fs_rw
+    + report                            | + child report
+    + rom auth_answer                   | + child report
+    + rom | label_last: /bin/bash       | + child shell_rom
+    + rom | label_prefix: shell -> /bin | + child shell_rom
+    + rom                               | + parent
+    + rm                                | + parent
+-

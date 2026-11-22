@@ -1,0 +1,22 @@
+# MüesliOS in Qemu (run/mueslios_qemu): the static init of Sculpt with the
+# headless runtime of the deploy 'muesli', the manager Chacheli, and lf in an
+# adb shell. The base pkg is pkg/muesli (run/mueslios_qemu swaps it for
+# pkg/sculpt).
+
+# configuration decisions
+deploy:  muesli
+manager: mueslios
+ram_fs:  depot
+network: muesli
+
+# boot modules built from this tree; loeffeli is the shell's /bin/lf,
+# chacheli the headless manager
+build: app/tcp_adb app/loeffeli app/chacheli
+
+# drivers of the board option
+build: driver/platform driver/virtdev_rom driver/nic/virtio
+
+# the shell's binaries and libraries as boot modules
+import: src/bash-minimal src/coreutils src/vim-minimal
+import: src/ncurses src/libc src/posix src/vfs_pipe src/vfs_lwip
+import: src/vfs_jitterentropy

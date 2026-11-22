@@ -1,0 +1,37 @@
+option
+
++ child virtdev_rom | binary: virtdev_rom | ram: 1M | caps: 100 | priority: driver
+  + provides | + rom
+  + connect
+    + io_mem | + parent
+    + rom    | + parent
+
++ child platform | binary: platform | ram: 2M | caps: 150 | priority: driver | managing_system: yes
+  + provides
+    + platform
+    + dma
+  + connect
+    + io_mem      | + parent
+    + irq         | + parent
+    + rom config  | + child model | label: child/platform
+    + rom devices | + child virtdev_rom
+    + rm          | + parent
+    + rom         | + parent
+
++ child adb_nic | binary: virtio_mmio_nic | ram: 5M | caps: 150 | priority: driver
+  . nic0, the stand-in for the phone's USB cable: Qemu forwards only the
+  . PC's port 6555 to it (restrict=on), the router forwards it to tcp_adb
+  + connect
+    + platform | + child platform
+    + dma      | + child platform
+    + uplink   | + child network | label: adb_link
+    + rom      | + parent
+
++ child nic | binary: virtio_mmio_nic | ram: 5M | caps: 150 | priority: driver | enabled: no
+  . nic1, the stand-in for the Wi-Fi: Qemu's user network with internet
+  + connect
+    + platform | + child platform
+    + dma      | + child platform
+    + uplink   | + child network | label: nic
+    + rom      | + parent
+-

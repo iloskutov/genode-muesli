@@ -1,0 +1,4 @@
+config
++ policy | label_prefix: adb_nic | info: yes | + device nic0
++ policy | label_prefix: nic     | info: yes | + device nic1
+-

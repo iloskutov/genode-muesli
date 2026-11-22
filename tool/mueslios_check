@@ -1,0 +1,126 @@
+#!/bin/bash
+#
+# \brief  Checks of the MüesliOS base over adb, run from the PC
+# \author Ivan Loskutov
+# \date   2026-11-15
+#
+# SPDX-License-Identifier: MIT
+#
+#   mueslios_check <host:port>
+#
+# Used by run/mueslios_qemu once the runtime is up. Each check prints
+# PASS or FAIL; the exit status is the number of failed checks.
+#
+#   connect      adb connect, get-state is "device" (retried for 2 min)
+#   shell        adb shell runs bash: echo comes back
+#   shell_fork   a command line that forks: 'lf status; echo forked' and
+#                'lf components | wc -l' (a forked program has
+#                the routes of bash: its file systems are 'shell -> /', ...)
+#   report_log   /report/log (the system log) holds tcp_adb's line
+#   lf_status    lf status exits 0 and names Chacheli as running
+#   lf_running   lf components shows model, report, ram_fs, chacheli,
+#                tcp_adb as running
+#   lf_log       lf log -n 5 prints 5 lines
+#   network_off  lf network status: "network: off", "ipv4: none"
+#   network_on   lf network on prints the uplink's DHCP address
+#   network_status  lf network status: "network: on" and that address
+#   adb_kept     adb still answers (the adb link is a separate card)
+#
+# The host's adb must hold the key that the image trusts (the run script
+# installs ~/.android/adbkey.pub as the boot module adb_keys).
+#
+
+addr=${1:?usage: mueslios_check <host:port>}
+
+failures=0
+pass() { echo "PASS $1"; }
+fail() { echo "FAIL $1${2:+: $2}"; failures=$((failures + 1)); }
+
+# adb for the device under test only, never without -s
+dev() { timeout "${secs:-60}" adb -s "$addr" "$@"; }
+
+trap 'timeout 10 adb disconnect "$addr" >/dev/null 2>&1' EXIT
+
+connect()
+{
+	local out state
+	out=$(timeout 20 adb connect "$addr" 2>&1)
+	echo "adb connect: $out"
+	[[ "$out" == *"connected to"* ]] || return 1
+	for ((i = 0; i < 10; i++)); do
+		state=$(timeout 10 adb -s "$addr" get-state 2>&1)
+		[ "$state" = "device" ] && return 0
+		sleep 1
+	done
+	echo "adb get-state: $state"
+	return 1
+}
+
+timeout 10 adb disconnect "$addr" >/dev/null 2>&1
+connected=no
+for ((t = 0; t < 120; t += 5)); do
+	if connect; then connected=yes; break; fi
+	timeout 10 adb disconnect "$addr" >/dev/null 2>&1
+	sleep 5
+done
+if [ $connected = yes ]; then pass connect; else fail connect; exit $failures; fi
+
+out=$(dev shell echo hello 2>&1)
+if [ "$out" = "hello" ]; then pass shell; else fail shell "'$out'"; fi
+
+seq=$(dev shell 'lf status; echo forked' 2>&1)
+pipe=$(dev shell 'lf components | wc -l' 2>&1)
+if grep -q "^chacheli: running" <<< "$seq" && grep -q "^forked" <<< "$seq" &&
+   [ "${pipe:-0}" -gt 0 ] 2>/dev/null; then
+	pass shell_fork
+else
+	fail shell_fork "'$seq', '$pipe'"
+fi
+
+out=$(dev shell cat /report/log 2>&1)
+if grep -q "tcp_adb" <<< "$out"; then pass report_log; else fail report_log "'$(tail -c 200 <<< "$out")'"; fi
+
+out=$(dev shell lf status 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q "chacheli: running" <<< "$out"; then
+	pass lf_status
+else
+	fail lf_status "exit $rc, '$(head -c 200 <<< "$out")'"
+fi
+
+out=$(dev shell lf components 2>&1)
+missing=""
+for c in model report ram_fs chacheli tcp_adb; do
+	grep -qE "^$c +running" <<< "$out" || missing="$missing $c"
+done
+if [ -z "$missing" ]; then pass lf_running; else fail lf_running "not running:$missing"; echo "$out" | sed 's/^/INFO   /'; fi
+
+out=$(dev shell lf log -n 5 2>&1)
+lines=$(grep -c . <<< "$out")
+if [ "$lines" -eq 5 ]; then pass lf_log; else fail lf_log "$lines lines: '$(head -c 200 <<< "$out")'"; fi
+
+out=$(dev shell lf network status 2>&1)
+if grep -q "^network: off$" <<< "$out" && grep -q "^ipv4: none$" <<< "$out"; then
+	pass network_off
+else
+	fail network_off "'$out'"
+fi
+
+out=$(dev shell lf network on 2>&1); rc=$?
+ipv4=$(sed -n 's/^ipv4: //p' <<< "$out")
+if [ $rc -eq 0 ] && [[ "$ipv4" =~ ^[0-9.]+/[0-9]+$ ]]; then
+	pass network_on
+else
+	fail network_on "exit $rc, '$out'"
+fi
+
+out=$(dev shell lf network status 2>&1)
+if grep -q "^network: on$" <<< "$out" && grep -qx "ipv4: $ipv4" <<< "$out"; then
+	pass network_status
+else
+	fail network_status "'$out'"
+fi
+
+out=$(dev shell echo hello 2>&1)
+if [ "$out" = "hello" ]; then pass adb_kept; else fail adb_kept "'$out'"; fi
+
+exit $failures
