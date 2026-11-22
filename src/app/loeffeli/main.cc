@@ -26,6 +26,7 @@
 #include <install.h>
 #include <profiles.h>
 #include <wifi.h>
+#include <network.h>
 
 namespace Loeffeli {
 
@@ -65,6 +66,9 @@ namespace Loeffeli {
 		{ "wifi", Wifi::synopsis,
 		  "the WiFi driver: switch it on or off, the access points of its\n      scan, connect to one, disconnect, the connection and IPv4 address",
 		  Wifi::command },
+		{ "network", Network::synopsis,
+		  "the wired network driver (on Qemu the second card): switch it\n      on or off, the uplink's IPv4 address",
+		  Network::command },
 	};
 
 	static void print_help(FILE *out)
