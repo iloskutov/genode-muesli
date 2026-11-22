@@ -5,4 +5,5 @@ deploy
 + option managed    | required: yes
 + option apps
 + option adb_usb
++ option wifi
 -

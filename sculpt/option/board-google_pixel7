@@ -1,17 +1,41 @@
 option
 
 + child platform | binary: gs201_platform | ram: 2M | caps: 200 | priority: driver | managing_system: yes
-  . also the wall clock: the PMIC's RTC (rtc: yes of sculpt/platform)
+  . also the wall clock: the PMIC's RTC (rtc: yes of sculpt/platform) and
+  . the clocks of the CPU clusters as cpu_placer asks (cpufreq: yes)
   + provides
     + platform
     + dma
     + rtc
   + connect
-    + io_mem      | + parent
-    + irq         | + parent
-    + rom config  | + child model | label: child/platform
-    + rom devices | + parent
-    + rm          | + parent
+    + io_mem              | + parent
+    + irq                 | + parent
+    + rom config          | + child model  | label: child/platform
+    + rom devices         | + parent
+    + rom cpufreq_request | + child report | label: cpu_placer/cpufreq_request
+    + report              | + child report
+    + rm                  | + parent
+    + rom                 | + parent
+
++ child cpu_placer | binary: cpu_placer | ram: 4M | caps: 200 | priority: driver
+  . thread placement and CPU clocks (repos/muesli/src/app/cpu_placer), as
+  . in the demos (run/pixel_board.inc 'pixel_cpu_placer_node'): the classes
+  . with the capacities measured on the phone, the clusters of the platform
+  . driver; it sees all threads (TRACE 'global') and moves them through
+  . core's Cpu_control
+  + config | period_ms: 20 | placement_periods: 5 | cpufreq: yes | load_log_ms: 10000
+    + class | name: little | cpus: 0-3 | capacity: 367  | max_khz: 1803000
+    + class | name: mid    | cpus: 4-5 | capacity: 846  | max_khz: 2348000
+    + class | name: big    | cpus: 6-7 | capacity: 1024 | max_khz: 2850000
+    + cluster | id: 2 | floor_khz: 300000 | ceiling_khz: 1803000
+    + cluster | id: 3 | floor_khz: 400000 | ceiling_khz: 2348000 | blind_ceiling_khz: 1999000
+    + cluster | id: 4 | floor_khz: 500000 | ceiling_khz: 2850000 | blind_ceiling_khz: 2048000
+    + component | label_prefix: | policy: performance
+  + connect
+    + trace       | + parent | label: global
+    + cpu_control | + parent
+    + rom cpufreq | + child report | label: platform/cpufreq
+    + report      | + child report
     + rom         | + parent
 
 + child gs201_pio | binary: gs201_pio | ram: 2M | caps: 150 | priority: driver
@@ -126,33 +150,4 @@ option
   + provides | + rtc
   + config | year: 2026 | month: 11 | day: 20 | hour: 12 | minute: 0 | second: 0
   + connect | + rom | + parent
-
-+ child wifi | binary: wifi | ram: 128M | caps: 500 | enabled: no
-  . 'lf wifi on' enables it; the firmware is the phone's, in the storage
-  . (/proprietary/vendor/firmware, lf proprietary)
-  + config
-  | + report | mac_address: true
-  | + libc | stdout: /dev/log | stderr: /dev/log | rtc: /dev/rtc | rng: /dev/urandom
-  | + vfs
-  |   + dir dev
-  |     + jitterentropy random
-  |     + jitterentropy urandom
-  |     + log
-  |     + null
-  |     + inline rtc | : 2026-11-20 12:00
-  |   + dir firmware | + fs | label: firmware -> /
-  + connect
-    + platform                      | + child platform
-    + dma                           | + child platform
-    + pin_state                     | + child gs201_pio
-    + pin_control                   | + child gs201_pio
-    + irq                           | + child gs201_pio
-    + uplink                        | + child network  | label: wifi
-    + report                        | + child report
-    + fs firmware                   | + child default_fs_rw | prepend_resource: /proprietary/vendor/firmware
-    + rom wifi_config               | + child model    | label: child/wifi
-    + rom wifi.lib.so               | + parent | label: pixel_wifi.lib.so
-    + rom dtb                       | + parent | label: pixel_wifi-google_pixel7.dtb
-    + rom                           | + parent
-    + rm                            | + parent
 -

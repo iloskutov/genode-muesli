@@ -49,6 +49,13 @@ build: init lib/sandbox lib/libc
 # or archive asked for, not the others beside it
 build: app/depot_remove
 
+# depot_deploy of the pixel7 branch: the connection 'cpu_control' (core's
+# Cpu_control service) for cpu_placer in the board option
+build: app/depot_deploy
+
+# thread placement and CPU clocks (option board-google_pixel7)
+build: app/cpu_placer
+
 # the shell's binaries and libraries as boot modules
 import: src/bash-minimal src/coreutils src/vim-minimal
 import: src/ncurses src/libc src/posix src/vfs_pipe src/vfs_lwip

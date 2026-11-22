@@ -1,4 +1,4 @@
-config | rtc: yes
+config | rtc: yes | cpufreq: yes
 + policy | label_prefix: gs201_pio | info: yes
   + device gpio_alive
   + device gpio_far_alive

@@ -1,0 +1,31 @@
+option
+
++ child wifi | binary: wifi | ram: 128M | caps: 500 | enabled: no
+  . 'lf wifi on' enables it; the firmware is the phone's, in the storage
+  . (/proprietary/vendor/firmware, lf proprietary)
+  + config
+  | + report | mac_address: true
+  | + libc | stdout: /dev/log | stderr: /dev/log | rtc: /dev/rtc | rng: /dev/urandom
+  | + vfs
+  |   + dir dev
+  |     + jitterentropy random
+  |     + jitterentropy urandom
+  |     + log
+  |     + null
+  |     + inline rtc | : 2026-11-20 12:00
+  |   + dir firmware | + fs | label: firmware -> /
+  + connect
+    + platform                      | + child platform
+    + dma                           | + child platform
+    + pin_state                     | + child gs201_pio
+    + pin_control                   | + child gs201_pio
+    + irq                           | + child gs201_pio
+    + uplink                        | + child network  | label: wifi
+    + report                        | + child report
+    + fs firmware                   | + child default_fs_rw | prepend_resource: /proprietary/vendor/firmware
+    + rom wifi_config               | + child model    | label: child/wifi
+    + rom wifi.lib.so               | + parent | label: pixel_wifi.lib.so
+    + rom dtb                       | + parent | label: pixel_wifi-google_pixel7.dtb
+    + rom                           | + parent
+    + rm                            | + parent
+-
