@@ -21,6 +21,7 @@
 #include <adb.h>
 #include <status.h>
 #include <partitions.h>
+#include <configs.h>
 
 namespace Loeffeli {
 
@@ -48,6 +49,9 @@ namespace Loeffeli {
 		{ "partitions", Partitions::synopsis,
 		  "the known partitions: GPT entry, size, file system, state;\n      format one with an ext4 volume \"MUESLI\", use one as storage\n      or \"ram\" (leaves the one in use, e.g. to format it)",
 		  Partitions::command },
+		{ "configs", Configs::synopsis,
+		  "model files that differ from the image: list them, save them\n      to the storage in use (config/<VERSION>/), copy the saved ones back",
+		  Configs::command },
 	};
 
 	static void print_help(FILE *out)
