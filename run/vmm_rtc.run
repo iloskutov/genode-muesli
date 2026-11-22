@@ -1,0 +1,49 @@
+#
+# The VMM of goa-packages runs the bare-metal guest 'rtc': its PL031 starts
+# at the time of the Rtc session (here dummy_rtc at 2026-11-18 12:00), runs
+# on, and takes a guest's RTCLR. The same image on Qemu: tool/vm_guest_qemu rtc
+#
+#   cd build/arm_v8a && make run/vmm_rtc KERNEL=hw BOARD=virt_qemu_arm_v8a
+#
+
+assert {[have_spec arm_v8a]}
+
+source [genode_dir]/repos/muesli/run/vmm_guest.inc
+
+set test rtc
+
+build { core init lib/ld timer lib/libc lib/libm lib/vfs server/log_terminal
+        driver/rtc/dummy }
+
+create_boot_directory
+vmm_guest_import
+
+install_config [string cat {
+config
++ parent-provides} [vmm_guest_parent_provides] {
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start log_terminal | ram: 2M
+  + provides | + service Terminal
+  + route | + any-service | + parent
+
++ start dummy_rtc
+  + provides | + service Rtc
+  + config | year: 2026 | month: 11 | day: 18 | hour: 12 | minute: 0 | second: 0
+  + route | + any-service | + parent
+} [vmm_guest_start $test {
+    + virtio_device hvc0 | type: console} {
+    + service Rtc      | + child dummy_rtc} {| rtc: yes}] {
+-}]
+
+vmm_guest_build $test
+build_boot_image [list {*}[build_artifacts] vm_guest_$test]
+
+append qemu_args " -nographic"
+
+vmm_guest_check $test 120

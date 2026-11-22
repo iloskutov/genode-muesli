@@ -23,6 +23,7 @@ import time
 DEVICES = {
 	'smoke':  ['-device', 'virtio-serial-device'],
 	'gpu_2d': ['-device', 'virtio-gpu-device'],
+	'rtc':    [],
 }
 
 tool_dir  = os.path.dirname(os.path.realpath(__file__))

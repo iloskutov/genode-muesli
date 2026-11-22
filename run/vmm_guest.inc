@@ -39,12 +39,15 @@ proc vmm_guest_parent_provides { } {
   + service VM}
 }
 
-# the start node of the VMM, 'devices' are its 'virtio_device' nodes
-proc vmm_guest_start { test devices routes } {
+#
+# The start node of the VMM, 'devices' are its 'virtio_device' nodes,
+# 'attrs' more attributes of its config ("| rtc: yes")
+#
+proc vmm_guest_start { test devices routes {attrs ""} } {
 	return [string cat {
 + start vmm | caps: 300 | ram: 100M
   + config | kernel_rom: vm_guest_} $test { | ram_size: 64M | cpu_count: 1
-  |          cpu_type: arm,cortex-a53 | gic_version: 3 | bootargs:
+  |          cpu_type: arm,cortex-a53 | gic_version: 3 | bootargs: } $attrs {
 } $devices {
   + route
     + service Terminal | + child log_terminal
