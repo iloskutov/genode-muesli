@@ -204,6 +204,7 @@ proc phone_base_nodes { } {
     + policy | label: notifications -> call_log       | report: call_log -> call_log
     + policy | label: notifications -> messages       | report: sms_store -> messages
     + policy | label: modem -> config                 | report: modem_link -> modem_config
+    + policy | label: modem -> modem_config           | report: modem_link -> modem_config
     + policy | label: modem -> stub_control           | report: test -> stub_control
       . for a test that drives the modem stub, none in these scenarios
 [phone_report_policies][gui_report_policies]
