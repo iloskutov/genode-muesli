@@ -25,6 +25,7 @@
 #include <depot.h>
 #include <install.h>
 #include <profiles.h>
+#include <wifi.h>
 
 namespace Loeffeli {
 
@@ -61,6 +62,9 @@ namespace Loeffeli {
 		{ "profiles", Profiles::synopsis,
 		  "saved deploys (Sculpt's presets): list them, save the deploy as\n      one, load one as the deploy, delete one",
 		  Profiles::command },
+		{ "wifi", Wifi::synopsis,
+		  "the WiFi driver: switch it on or off, the access points of its\n      scan, connect to one, disconnect, the connection and IPv4 address",
+		  Wifi::command },
 	};
 
 	static void print_help(FILE *out)
