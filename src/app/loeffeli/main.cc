@@ -28,6 +28,7 @@
 #include <wifi.h>
 #include <network.h>
 #include <proprietary.h>
+#include <phone_data.h>
 #include <lock.h>
 
 namespace Loeffeli {
@@ -74,6 +75,9 @@ namespace Loeffeli {
 		{ "lock", Lock::synopsis,
 		  "the PIN of the lock screen: whether it is the image's, set it",
 		  Lock::command },
+		{ "phone_data", Phone_data::synopsis,
+		  "the data of this phone (NV, IMEIs, ...) in the storage: what is\n      there, list; import it from the phone's partitions, check it",
+		  Phone_data::command },
 		{ "proprietary", Proprietary::synopsis,
 		  "the phone's proprietary files in the storage: what is there, list,\n      check; import a bundle made on the PC from a factory image",
 		  Proprietary::command },

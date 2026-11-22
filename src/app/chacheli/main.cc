@@ -79,6 +79,7 @@
 #include <install.h>
 #include <uninstall.h>
 #include <import.h>
+#include <phone_data.h>
 #include <apps.h>
 
 namespace Chacheli {
@@ -172,6 +173,10 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 
 	Answer _start_import(bool rollback, Import::Path const &bundle);
 
+	Phone_data _phone_data { _vfs, _timer, _requests, _managed, _last, REMOVE_MS };
+
+	Answer _start_phone_data(bool check);
+
 	/*
 	 * The running format
 	 *
@@ -262,7 +267,7 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 	{
 		bool const job = _format_job.constructed() || _use_job.constructed()
 		              || _sync_job.constructed() || _install.busy()
-		              || _uninstall.busy() || _import.busy()
+		              || _uninstall.busy() || _import.busy() || _phone_data.busy()
 		              || !_storage_chosen;
 		_timer.trigger_periodic(job ? TICK_MS*1000 : 0);
 	}
@@ -278,6 +283,7 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 		_update_format(state, false);
 		_update_use(state, false);
 		_import.apply_state(state, false);
+		_phone_data.apply_state(state, false);
 		_download.apply_runtime_state(state);
 	}
 
@@ -331,6 +337,12 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 		if (request.action == "proprietary_rollback")
 			return _start_import(true, Import::Path());
 
+		if (request.action == "phone_data_import")
+			return _start_phone_data(false);
+
+		if (request.action == "phone_data_check")
+			return _start_phone_data(true);
+
 		return { State::FAILED, { "unknown action: ", request.action } };
 	}
 
@@ -341,8 +353,8 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 	{
 		/*
 		 * As in Sculpt, ram_fs is a storage for the depot: downloads and
-		 * uninstalls run on it, only the proprietary import needs a
-		 * partition
+		 * uninstalls run on it, only the proprietary import and the phone
+		 * data need a partition
 		 */
 		bool const storage_ready = !_use_job.constructed();
 
@@ -351,8 +363,10 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 		if (storage_ready)
 			_uninstall.gen_children(g);
 
-		if (storage_ready && _storage.used() != "ram")
+		if (storage_ready && _storage.used() != "ram") {
 			_import.gen_children(g);
+			_phone_data.gen_children(g);
+		}
 	}
 
 	/**
@@ -589,7 +603,8 @@ void Chacheli::Main::_handle_timer()
 	_state_handler.with_node([&] (Node const &state) {
 		_update_format(state, true);
 		_update_use(state, true);
-		_import.apply_state(state, true); });
+		_import.apply_state(state, true);
+		_phone_data.apply_state(state, true); });
 
 	_update_sync();
 
@@ -982,6 +997,22 @@ Chacheli::Request::Answer Chacheli::Main::_start_import(bool rollback,
 	_manager_handler.with_node([&] (Node const &manager) {
 		answer = _import.start(rollback, bundle, manager); });
 
+	_update_timer();
+	return answer;
+}
+
+
+/**
+ * Copy the data of this phone into the storage in use, or compare it
+ * ('phone_data.h')
+ */
+Chacheli::Request::Answer Chacheli::Main::_start_phone_data(bool check)
+{
+	Answer const refusal = _install_refusal();
+	if (refusal.state == State::FAILED)
+		return refusal;
+
+	Answer const answer = _phone_data.start(check);
 	_update_timer();
 	return answer;
 }
