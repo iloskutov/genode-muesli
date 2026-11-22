@@ -4,7 +4,7 @@
 #
 TARGET = loeffeli
 SRC_CC = main.cc
-LIBS   = base posix
+LIBS   = base posix hacl
 INC_DIR += $(PRG_DIR)
 
 # libc's sys/types.h does not build with -Wconversion

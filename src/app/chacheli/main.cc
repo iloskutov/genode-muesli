@@ -78,6 +78,7 @@
 #include <download.h>
 #include <install.h>
 #include <uninstall.h>
+#include <import.h>
 #include <apps.h>
 
 namespace Chacheli {
@@ -166,6 +167,10 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 
 	Uninstall _uninstall { _heap, _vfs, _timer, _requests, _managed, _apps,
 	                       _download, _last, REMOVE_MS };
+
+	Import _import { _heap, _vfs, _timer, _requests, _managed, _last, REMOVE_MS };
+
+	Answer _start_import(bool rollback, Import::Path const &bundle);
 
 	/*
 	 * The running format
@@ -257,7 +262,8 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 	{
 		bool const job = _format_job.constructed() || _use_job.constructed()
 		              || _sync_job.constructed() || _install.busy()
-		              || _uninstall.busy() || !_storage_chosen;
+		              || _uninstall.busy() || _import.busy()
+		              || !_storage_chosen;
 		_timer.trigger_periodic(job ? TICK_MS*1000 : 0);
 	}
 
@@ -271,6 +277,7 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 	{
 		_update_format(state, false);
 		_update_use(state, false);
+		_import.apply_state(state, false);
 		_download.apply_runtime_state(state);
 	}
 
@@ -318,6 +325,12 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 			return answer;
 		}
 
+		if (request.action == "import")
+			return _start_import(false, Import::Path(request.name));
+
+		if (request.action == "proprietary_rollback")
+			return _start_import(true, Import::Path());
+
 		return { State::FAILED, { "unknown action: ", request.action } };
 	}
 
@@ -328,7 +341,8 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 	{
 		/*
 		 * As in Sculpt, ram_fs is a storage for the depot: downloads and
-		 * uninstalls run on it
+		 * uninstalls run on it, only the proprietary import needs a
+		 * partition
 		 */
 		bool const storage_ready = !_use_job.constructed();
 
@@ -336,6 +350,9 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 
 		if (storage_ready)
 			_uninstall.gen_children(g);
+
+		if (storage_ready && _storage.used() != "ram")
+			_import.gen_children(g);
 	}
 
 	/**
@@ -521,7 +538,8 @@ unsigned Chacheli::Main::_last_version()
 					Name const name = child.attribute_value("name", Name());
 					size_t const len = strlen(name.string()), suffix = strlen(".format");
 					if ((len > suffix && !strcmp(name.string() + len - suffix, ".format"))
-					 || name == "prepare" || name == "fs_tool" || name == "depot_remove")
+					 || name == "prepare" || name == "fs_tool" || name == "depot_remove"
+					 || name == "import.copy")
 						last = max(last, child.attribute_value("version", 0u)); }); });
 		}
 		catch (...) { }
@@ -570,7 +588,8 @@ void Chacheli::Main::_handle_timer()
 
 	_state_handler.with_node([&] (Node const &state) {
 		_update_format(state, true);
-		_update_use(state, true); });
+		_update_use(state, true);
+		_import.apply_state(state, true); });
 
 	_update_sync();
 
@@ -946,6 +965,25 @@ Chacheli::Request::Answer Chacheli::Main::_install_refusal()
 		return { State::FAILED, "chacheli busy" };
 
 	return { State::RUNNING, { } };
+}
+
+
+/**
+ * Copy the proprietary files into the storage in use ('import.h')
+ */
+Chacheli::Request::Answer Chacheli::Main::_start_import(bool rollback,
+                                                       Import::Path const &bundle)
+{
+	Answer const refusal = _install_refusal();
+	if (refusal.state == State::FAILED)
+		return refusal;
+
+	Answer answer { State::FAILED, "no /model/manager" };
+	_manager_handler.with_node([&] (Node const &manager) {
+		answer = _import.start(rollback, bundle, manager); });
+
+	_update_timer();
+	return answer;
 }
 
 
