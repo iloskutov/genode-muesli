@@ -16,7 +16,8 @@
 # launcher and running apps; a notification, the incoming call, and the
 # volume control on top), its keyboard 'faenschterli_keyboard', the init
 # 'runtime' of the apps, whose config the shell reports, and telephony:
-# 'contacts_service' (the contacts in RAM), 'modem_link' (the
+# 'contacts_service' (the contacts in RAM, reported as "contacts", changed
+# by the Contacts app's "contacts_request"), 'modem_link' (the
 # modem's config), 'call_log', 'sms_store', and 'notifications'.
 # The apps are Phone, Messages and Contacts, from the hand-written catalog.
 #
@@ -180,6 +181,11 @@ proc phone_base_nodes { } {
     + policy | label: runtime -> phone -> call_state  | report: modem_link -> call_state
     + policy | label: runtime -> phone -> call_log    | report: call_log -> call_log
     + policy | label: runtime -> messages -> messages | report: sms_store -> messages
+    + policy | label: faenschterli -> contacts        | report: contacts -> contacts
+    + policy | label: runtime -> phone -> contacts    | report: contacts -> contacts
+    + policy | label: runtime -> messages -> contacts | report: contacts -> contacts
+    + policy | label: runtime -> contacts -> contacts | report: contacts -> contacts
+    + policy | label: contacts -> contacts_request    | report: runtime -> contacts -> contacts_request
     + policy | label: modem_link -> modem_state       | report: modem -> state
     + policy | label: modem_link -> call_request      | report: runtime -> phone -> call_request
     + policy | label: modem_link -> call_action       | report: faenschterli -> call_action
@@ -308,9 +314,9 @@ proc phone_ui_nodes { } {
     + service ROM    | label: notifications | + child report_rom
     + service ROM    | label: call_state   | + child report_rom
     + service ROM    | label: network_state | + child report_rom
+    + service ROM    | label: contacts     | + child report_rom
     + service Report                       | + child report_rom
     + service Gui    | label: keys         | + child nitpicker
-    + service Contacts                     | + child contacts
     + service Gui                          | + child wm
 [phone_rom_route]    + any-service
       + parent
@@ -337,23 +343,21 @@ proc phone_ui_nodes { } {
     + service ROM      | label: phone -> call_state  | + child report_rom
     + service ROM      | label: phone -> call_log    | + child report_rom
     + service ROM      | label: messages -> messages | + child report_rom
+    + service ROM      | label_last: contacts        | + child report_rom
     + service Report                                 | + child report_rom
     + service Gui                                    | + child wm
-    + service Contacts                               | + child contacts
 [phone_rom_route]    + any-service
       + parent
       + any-child
 
 + start contacts | caps: 200 | ram: 4M
-  . the contacts, in RAM until the next start
+  . the contacts, in RAM until the next start, reported to the shell and
+  . the apps; the Contacts app changes them
   + binary contacts_service
-  + provides | + service Contacts
   + config
-[phone_contacts_vfs]    + policy | label_prefix: faenschterli
-    + policy | label_prefix: runtime -> phone    | read: yes
-    + policy | label_prefix: runtime -> messages | read: yes
-    + policy | label_prefix: runtime -> contacts | manage: yes
-  + route
+[phone_contacts_vfs]  + route
+    + service ROM    | label: contacts_request | + child report_rom
+    + service Report                           | + child report_rom
 [phone_rom_route]    + any-service
       + parent
       + any-child
