@@ -16,12 +16,29 @@
 
 /* local includes */
 #include <args.h>
+#include <components.h>
 
 namespace Loeffeli {
+
+	struct Command
+	{
+		char const *name;
+		char const *synopsis;
+		char const *brief;
+		int (*fn)(Args &);
+	};
+
+	static Command const commands[] = {
+		{ "components", Components::synopsis,
+		  "children of the runtime: state, RAM, caps, who relies on whom;\n      restart one, remove one of the deploy",
+		  Components::command },
+	};
 
 	static void print_help(FILE *out)
 	{
 		fprintf(out, "Löffeli, the command line of MüesliOS\n\n");
+		for (Command const &c : commands)
+			fprintf(out, "  %s\n      %s\n", c.synopsis, c.brief);
 		fprintf(out, "  lf help\n      this list\n");
 	}
 }
@@ -36,6 +53,13 @@ int main(int argc, char **argv)
 	if (!group || strcmp(group, "help") == 0) {
 		print_help(stdout);
 		return OK;
+	}
+
+	for (Command const &c : commands) {
+		if (strcmp(group, c.name) != 0)
+			continue;
+		Args args { argc, argv, 2 };
+		return c.fn(args);
 	}
 
 	fprintf(stderr, "lf: unknown command '%s'\n\n", group);
