@@ -614,8 +614,15 @@ class Adb::Engine
 				_open_sync(h);
 				return;
 			case Service::SHELL:
-				if (service.command_len)
-					Genode::log("command for the host (\"", name, "\")");
+				if (service.command_len) {
+					/* the program only: an argument may be a secret (lf wifi connect) */
+					unsigned n = 0;
+					while (n < service.command_len && service.command[n] != ' ')
+						n++;
+					Genode::log("command for the host (",
+					            Genode::Cstring(service.command, n),
+					            n < service.command_len ? " ..." : "", ")");
+				}
 				else
 					Genode::log("shell for the host (\"", name, "\")");
 				_open_shell(h, service);

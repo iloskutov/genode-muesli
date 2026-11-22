@@ -67,6 +67,7 @@ class Adb::Sync : Genode::Noncopyable
 		/* push in progress */
 		Genode::Constructible<Genode::New_file> _send { };
 		bool _send_failed = false;
+		Genode::uint64_t _send_bytes = 0;   /* appended to the file */
 		Path _send_path { };
 
 		bool _quit = false;
@@ -210,6 +211,7 @@ class Adb::Sync : Genode::Noncopyable
 				_send.construct(_root, rel, Genode::Vfs::Timestamp { });
 				_send_failed = false;
 				_send_path   = rel;
+				_send_bytes  = 0;
 			}
 			catch (...) { Genode::error("push ", rel, ": cannot create the file"); }
 		}
@@ -219,13 +221,30 @@ class Adb::Sync : Genode::Noncopyable
 			if (_send_failed || !_send.constructed()) return;
 			if (_send->append((char const *)p, n) != Genode::New_file::Append_result::OK)
 				_send_failed = true;
+			else
+				_send_bytes += n;
 		}
 
 		void _send_done()
 		{
 			using namespace Usb_gadget::Adb_sync;
-			bool const ok = !_send_failed && _send.constructed();
+			bool ok = !_send_failed && _send.constructed();
 			_send.destruct();
+
+			/*
+			 * A write the file system refused (full) is not reported to
+			 * the writer of a File_system session, its acknowledgement is
+			 * only logged: the size of the file tells.
+			 */
+			if (ok) {
+				Genode::uint64_t const size = _root.file_size(_send_path);
+				if (size != _send_bytes) {
+					Genode::error("push ", _send_path, ": ", size, " of ",
+					              _send_bytes, " bytes written, storage full?");
+					_fail("cannot write the whole file (storage full?)");
+					return;
+				}
+			}
 			if (ok) {
 				Genode::log("push ", _send_path, " (", _root.file_size(_send_path), " bytes)");
 				if (_room(8))
