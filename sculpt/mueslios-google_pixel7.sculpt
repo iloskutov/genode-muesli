@@ -36,6 +36,10 @@ build: lib/libnl lib/libcrypto-minimal lib/libssl-minimal
 # the copier of the proprietary bundle (lf proprietary import)
 build: app/proprietary_import
 
+# the import of the phone's own data (lf phone_data): its partitions read
+# with the f2fs and ext4 plug-ins
+build: app/phone_data_import lib/vfs_f2fs lib/vfs_ext4
+
 # the lock screen of the GUI base (option muesli_gui)
 build: app/lock
 

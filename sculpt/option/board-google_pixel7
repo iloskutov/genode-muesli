@@ -87,11 +87,16 @@ option
     + rom      | + parent
 
 + child part_block | binary: part_block | ram: 10M | caps: 120 | priority: driver
-  . 'userdata' (31) to extent_block only
+  . 'userdata' (31) to extent_block only; the partitions with the phone's
+  . own data read-only to Chacheli's child 'phone_data' (lf phone_data):
+  . persist (1), efs (5), modem_userdata (7)
   + provides | + block
   + config
     + report | partitions: yes
-    + policy | label_prefix: extent_block | partition: 31 | writeable: yes
+    + policy | label_prefix: extent_block           | partition: 31 | writeable: yes
+    + policy | label: phone_data -> persist         | partition: 1  | writeable: no
+    + policy | label: phone_data -> efs             | partition: 5  | writeable: no
+    + policy | label: phone_data -> modem_userdata  | partition: 7  | writeable: no
   + connect
     + block  | + child exynos_ufs
     + report | + child report
