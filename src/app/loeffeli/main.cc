@@ -24,6 +24,7 @@
 #include <configs.h>
 #include <depot.h>
 #include <install.h>
+#include <profiles.h>
 
 namespace Loeffeli {
 
@@ -57,6 +58,9 @@ namespace Loeffeli {
 		{ "depot", Depot::synopsis,
 		  "the depot providers: list them, add or remove one, download\n      their index anew; install a pkg with its routes, uninstall it;\n      remove the pkgs no child uses",
 		  Depot::command },
+		{ "profiles", Profiles::synopsis,
+		  "saved deploys (Sculpt's presets): list them, save the deploy as\n      one, load one as the deploy, delete one",
+		  Profiles::command },
 	};
 
 	static void print_help(FILE *out)
