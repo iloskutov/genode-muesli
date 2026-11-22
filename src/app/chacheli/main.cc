@@ -1,0 +1,723 @@
+/*
+ * \brief  Chacheli, the headless manager of MüesliOS
+ * \author Ivan Loskutov
+ * \date   2026-10-24
+ *
+ * Chacheli takes the place of Sculpt's manager. It has no GUI: Löffeli
+ * ('lf') asks it to act through the request file /model/request, Chacheli
+ * answers in its report 'request' (/report/chacheli/request, see
+ * 'request.h'). Like sculpt_manager it sees the model and the reports as
+ * files (/model writeable, /report read-only, sculpt_manager's 'vfs.h').
+ * It reports the known partitions of its config /model/manager and what
+ * they hold ('storage.h'), anew when the config or the report of their
+ * block server ('block_server' of /model/manager, default part_block)
+ * changes. It formats a partition with the child '<P>.format' (mke2fs)
+ * in its option /model/option/managed ('managed_option.h'): the request
+ * 'format' stays running until the child's exit value is in the runtime's
+ * state report /report/state (or its deadline, 'format_timeout_s' of
+ * /model/manager, default 600, passed), the child is gone from the report
+ * and the partition was probed again.
+ *
+ * Storage: default_fs_rw is ram_fs from the start. Once the GPT report
+ * and the probes are in, Chacheli uses the first partition of
+ * /model/manager with an ext4 volume "MUESLI" (Sculpt's
+ * 'detect_default_target', by label); without one, or if the inputs are
+ * not in within 'boot_use_timeout_s' (top node of /model/manager, default
+ * 30), it stays on ram_fs for this boot. The request 'use' chooses one
+ * later. A restarted Chacheli takes over the partition its predecessor
+ * used if that one's file-system child runs. Using P: the option gets the file-system child
+ * 'P.fs', the alias default_fs_rw to it and Sculpt's child 'prepare'
+ * (config/<VERSION>/ of the storage into /model); once 'prepare' exited it
+ * is removed and the storage report names P. A request is answered
+ * 'running' at once and the switch follows 'SWITCH_MS' later: it restarts
+ * the clients of default_fs_rw, among them tcp_adb, whose shell runs the
+ * client (lf) that waits for the answer. 'use' of "ram" leaves the
+ * partition in use, e.g. to format it: default_fs_rw goes back to
+ * ram_fs, 'P.fs' is removed once the runtime's state report shows the
+ * alias at ram_fs (the clients of default_fs_rw were restarted while
+ * 'P.fs' still ran), and the request is done once P could be probed
+ * again (its Block session is free).
+ *
+ * The binary includes sculpt_manager sources (Genode Labs, AGPL-3) and is
+ * distributed under the AGPL-3 as a whole.
+ */
+
+/*
+ * SPDX-License-Identifier: MIT
+ */
+
+/* Genode includes */
+#include <base/component.h>
+#include <base/heap.h>
+#include <timer_session/connection.h>
+
+/* sculpt_manager includes */
+#include <vfs.h>
+#include <model/child_exit_state.h>
+
+/* local includes */
+#include <request.h>
+#include <storage.h>
+#include <managed_option.h>
+
+namespace Chacheli {
+
+	using Vfs = Sculpt::Vfs;
+
+	struct Main;
+}
+
+
+struct Chacheli::Main : Action, Managed_option::Children
+{
+	using Answer = Request::Answer;
+	using State  = Request::State;
+
+	Env &_env;
+
+	Heap _heap { _env.ram(), _env.rm() };
+
+	Vfs _vfs { _env, _heap };
+
+	Requests _requests { _env, _heap, *this };
+
+	void _handle_request(Node const &node) { _requests.handle(node); }
+
+	Vfs::Handler<Main> _request_handler {
+		_vfs, "/model/request", *this, &Main::_handle_request };
+
+	Storage _storage { _env, _heap };
+
+	void _handle_manager(Node const &);
+	void _handle_store(Node const &);
+
+	Vfs::Handler<Main> _manager_handler {
+		_vfs, "/model/manager", *this, &Main::_handle_manager };
+
+	/* the report of the partitions' block server */
+	Storage::Name _block_server { };
+
+	Constructible<Vfs::Handler<Main>> _store_handler { };
+
+	void _with_store_report(auto const &fn)
+	{
+		if (_store_handler.constructed())
+			_store_handler->with_node(fn);
+	}
+
+	unsigned _last_version();
+
+	Storage::Name _adopted_storage();
+
+	/* "ram", or the partition of a predecessor whose 'P.fs' still runs */
+	Storage::Name const _adopted { _adopted_storage() };
+
+	unsigned const _last { _last_version() };
+
+	Timer::Connection _timer { _env };
+
+	Managed_option _managed { _vfs, *this, _last, _adopted };
+
+	void _handle_timer();
+
+	Signal_handler<Main> _timer_handler { _env.ep(), *this, &Main::_handle_timer };
+
+	enum : uint64_t {
+		TICK_MS           = 500,
+		DEFAULT_TIMEOUT_S = 600,
+		REMOVE_MS         = 30*1000,  /* for the child to leave the state report */
+		PROBE_MS          = 10*1000,  /* to retry a denied probe */
+		SWITCH_MS         = 2*1000,   /* for lf's answer to reach the adb client */
+		PREPARE_MS        = 120*1000, /* for the child 'prepare' to exit */
+		DEFAULT_BOOT_S    = 30,       /* for the storage choice at boot */
+	};
+
+	/*
+	 * The running format
+	 *
+	 * RUNNING until the child exited or the deadline passed, REMOVING
+	 * until it is gone from the state report, PROBING until the probe of
+	 * the partition got its session: the sandbox drops a removed child
+	 * from its report before the child's sessions are closed, so its
+	 * Block session may still be open (a denied probe is retried
+	 * every tick).
+	 */
+	struct Format_job
+	{
+		enum class Phase { RUNNING, REMOVING, PROBING };
+
+		Storage::Name partition;
+		unsigned      version;    /* of the child '<partition>.format' */
+		uint64_t      log_start;  /* size of /report/log at the start */
+		uint64_t      deadline;   /* ms, of the current phase */
+		Phase         phase;
+		bool          timed_out;
+		int           code;
+	};
+
+	Constructible<Format_job> _format_job { };
+
+	Answer _start_format(Storage::Name const &);
+	void   _update_format(Node const &state, bool tick);
+	void   _end_format();
+
+	Request::Message _fail_reason(Format_job const &);
+
+	/*
+	 * The storage being switched to a partition
+	 *
+	 * SWITCH_PENDING until the answer 'running' had time to reach the
+	 * client (a request; at boot there is none), PREPARING until the child
+	 * 'prepare' exited or the deadline passed (then the storage is ram_fs
+	 * again). To "ram": ROUTING until the runtime's state report shows
+	 * default_fs_rw at ram_fs (its clients restarted), then RELEASING
+	 * until 'left' is probed again.
+	 */
+	struct Use_job
+	{
+		enum class Phase { SWITCH_PENDING, PREPARING, ROUTING, RELEASING };
+
+		Storage::Name partition;
+		Storage::Name left;       /* the partition used before "ram" */
+		unsigned      version;    /* of the child 'prepare' */
+		uint64_t      deadline;   /* ms, of the current phase */
+		Phase         phase;
+		bool          requested;
+	};
+
+	Constructible<Use_job> _use_job { };
+
+	bool _storage_chosen = false;
+
+	uint64_t _start_ms = 0;
+
+	void _check_boot_deadline();
+
+	Answer _start_use(Storage::Name const &, bool requested);
+	void   _switch_storage();
+	void   _update_use(Node const &state, bool tick);
+	void   _end_use(bool ok);
+	void   _choose_storage(Node const &manager, Node const &gpt);
+
+
+	void _update_timer()
+	{
+		bool const job = _format_job.constructed() || _use_job.constructed()
+		              || !_storage_chosen;
+		_timer.trigger_periodic(job ? TICK_MS*1000 : 0);
+	}
+
+	uint64_t _log_size()
+	{
+		try { return _vfs._root.file_size("/report/log"); }
+		catch (...) { return 0; }
+	}
+
+	void _handle_state(Node const &state)
+	{
+		_update_format(state, false);
+		_update_use(state, false);
+	}
+
+	Vfs::Handler<Main> _state_handler {
+		_vfs, "/report/state", *this, &Main::_handle_state };
+
+	/**
+	 * Action interface
+	 */
+	Answer perform(Request const &request, Node const &) override
+	{
+		if (request.action == "format")
+			return _start_format(request.partition);
+
+		if (request.action == "use")
+			return _start_use(request.partition, true);
+
+		return { State::FAILED, { "unknown action: ", request.action } };
+	}
+
+	/**
+	 * Managed_option::Children interface
+	 */
+	void gen_children(Generator &) const override { }
+
+	Main(Env &env) : _env(env)
+	{
+		_managed.update();
+
+		/*
+		 * A request present at the start was written before a restart of
+		 * Chacheli and is not performed. '_root' is the Directory of
+		 * sculpt_manager's 'Vfs' (an internal member, 'vfs.h'), the
+		 * handler's first notification comes as signal after this.
+		 */
+		try {
+			File_content const content { _heap, _vfs._root, "/model/request",
+			                             File_content::Limit { 4096 } };
+			content.node([&] (Node const &node) { _requests.ignore(node); });
+		}
+		catch (...) { }
+
+		_timer.sigh(_timer_handler);
+
+		if (_adopted != "ram") {
+			log("storage: taking over '", _adopted, "' (its file system runs)");
+			_storage.adopt(_adopted);
+			_storage_chosen = true;
+		}
+		_start_ms = _timer.elapsed_ms();
+		_update_timer();
+	}
+};
+
+
+void Chacheli::Main::_handle_manager(Node const &manager)
+{
+	Storage::Name const server =
+		manager.attribute_value("block_server", Storage::Name("part_block"));
+
+	if (server != _block_server) {
+		_block_server = server;
+		_managed.block_server(server);
+		_store_handler.construct(_vfs, Sculpt::Path("/report/", server, "/partitions"),
+		                         *this, &Main::_handle_store);
+	}
+
+	_with_store_report([&] (Node const &report) {
+		_storage.apply(manager, report);
+		_choose_storage(manager, report); });
+}
+
+
+void Chacheli::Main::_handle_store(Node const &report)
+{
+	_manager_handler.with_node([&] (Node const &manager) {
+		_storage.apply(manager, report);
+		_choose_storage(manager, report); });
+}
+
+
+/**
+ * Choose the storage at boot, once, as soon as both inputs are there
+ * ('apply' has probed the partitions)
+ */
+void Chacheli::Main::_choose_storage(Node const &manager, Node const &gpt)
+{
+	if (_storage_chosen || !manager.has_type("config") || !gpt.has_type("partitions"))
+		return;
+
+	/* how long the partition table took, against 'boot_use_timeout_s' */
+	uint64_t const after_ms = _timer.elapsed_ms() - _start_ms;
+
+	Storage::Name const candidate = _storage.boot_candidate();
+	if (candidate.valid()) {
+		log("storage: using '", candidate, "' (ext4 \"MUESLI\"), ",
+		    after_ms, " ms after the start");
+		Answer const answer = _start_use(candidate, false);
+		if (answer.state != State::FAILED)
+			return;
+		warning("storage: not using '", candidate, "': ", answer.message);
+	}
+	else
+		log("storage: no ext4 volume \"MUESLI\", using ram_fs, ",
+		    after_ms, " ms after the start");
+
+	_storage_chosen = true;
+	_update_timer();
+}
+
+
+/**
+ * Stay on ram_fs for this boot if the inputs of the choice are not in by
+ * the deadline (no disk, no GPT, no driver)
+ */
+void Chacheli::Main::_check_boot_deadline()
+{
+	if (_storage_chosen)
+		return;
+
+	uint64_t timeout_s = DEFAULT_BOOT_S;
+	_manager_handler.with_node([&] (Node const &manager) {
+		timeout_s = manager.attribute_value("boot_use_timeout_s", timeout_s); });
+
+	if (_timer.elapsed_ms() < _start_ms + timeout_s*1000)
+		return;
+
+	log("storage: no partition table after ", timeout_s, " s, using ram_fs");
+	_storage_chosen = true;
+	_update_timer();
+}
+
+
+/**
+ * The partition a predecessor used, if its child 'P.fs' still runs
+ *
+ * Read from the alias default_fs_rw of /model/option/managed and the
+ * state report; "ram" otherwise.
+ */
+Chacheli::Storage::Name Chacheli::Main::_adopted_storage()
+{
+	using Name = Storage::Name;
+
+	Name fs_child { };
+	try {
+		File_content const content { _heap, _vfs._root, "/model/option/managed",
+		                             File_content::Limit { 64*1024 } };
+		content.node([&] (Node const &option) {
+			option.for_each_sub_node("alias", [&] (Node const &alias) {
+				if (alias.attribute_value("name", Name()) == "default_fs_rw")
+					fs_child = alias.attribute_value("child", Name()); }); });
+	}
+	catch (...) { }
+
+	size_t const len = fs_child.length() - 1, suffix = strlen(".fs");
+	if (!fs_child.valid() || len <= suffix || strcmp(fs_child.string() + len - suffix, ".fs"))
+		return "ram";
+
+	bool running = false;
+	try {
+		File_content const content { _heap, _vfs._root, "/report/state",
+		                             File_content::Limit { 1024*1024 } };
+		content.node([&] (Node const &state) {
+			Sculpt::Child_exit_state const child { state, fs_child };
+			running = child.exists && !child.exited; });
+	}
+	catch (...) { }
+
+	return running ? Name(Cstring(fs_child.string(), len - suffix)) : Name("ram");
+}
+
+
+/**
+ * Highest version of a format or prepare child in the option and the
+ * state report
+ *
+ * A new child must have a higher one, also after a restart of Chacheli:
+ * an exited child the runtime did not remove yet must never be taken for
+ * the new one.
+ */
+unsigned Chacheli::Main::_last_version()
+{
+	unsigned last = 0;
+
+	auto scan = [&] (char const *path) {
+		try {
+			File_content const content { _heap, _vfs._root, path,
+			                             File_content::Limit { 1024*1024 } };
+			content.node([&] (Node const &node) {
+				node.for_each_sub_node("child", [&] (Node const &child) {
+					using Name = Managed_option::Name;
+					Name const name = child.attribute_value("name", Name());
+					size_t const len = strlen(name.string()), suffix = strlen(".format");
+					if ((len > suffix && !strcmp(name.string() + len - suffix, ".format"))
+					 || name == "prepare")
+						last = max(last, child.attribute_value("version", 0u)); }); });
+		}
+		catch (...) { }
+	};
+
+	scan("/model/option/managed");
+	scan("/report/state");
+	return last;
+}
+
+
+Chacheli::Request::Answer Chacheli::Main::_start_format(Storage::Name const &name)
+{
+	if (_use_job.constructed())
+		return { State::FAILED, "chacheli busy" };
+
+	Storage::Message const refusal = _storage.start_format(name);
+	if (refusal.valid())
+		return { State::FAILED, refusal };
+
+	uint64_t timeout_s = DEFAULT_TIMEOUT_S;
+	_manager_handler.with_node([&] (Node const &manager) {
+		timeout_s = manager.attribute_value("format_timeout_s", timeout_s); });
+
+	uint64_t const log_start = _log_size();
+	unsigned const version   = _managed.format(name);
+
+	_format_job.construct(Format_job {
+		.partition = name,
+		.version   = version,
+		.log_start = log_start,
+		.deadline  = _timer.elapsed_ms() + max(timeout_s, uint64_t(1))*1000,
+		.phase     = Format_job::Phase::RUNNING,
+		.timed_out = false,
+		.code      = 0 });
+
+	_update_timer();
+
+	return { State::RUNNING, { "formatting ", name } };
+}
+
+
+void Chacheli::Main::_handle_timer()
+{
+	_check_boot_deadline();
+
+	_state_handler.with_node([&] (Node const &state) {
+		_update_format(state, true);
+		_update_use(state, true); });
+	_update_timer();
+}
+
+
+/**
+ * Use partition 'name' as storage
+ *
+ * \param requested  false at boot, where no client waits for the answer
+ */
+Chacheli::Request::Answer Chacheli::Main::_start_use(Storage::Name const &name,
+                                                     bool requested)
+{
+	if (_storage.used() == name)
+		return { State::DONE, { "using ", name } };
+
+	if (_use_job.constructed() || _format_job.constructed())
+		return { State::FAILED, "chacheli busy" };
+
+	bool const to_ram = (name == "ram");
+
+	Storage::Message const refusal = to_ram ? Storage::Message()
+	                                        : _storage.start_use(name);
+	if (refusal.valid())
+		return { State::FAILED, refusal };
+
+	_storage_chosen = true;
+
+	_use_job.construct(Use_job {
+		.partition = name,
+		.left      = to_ram ? _storage.used() : Storage::Name(),
+		.version   = 0,
+		.deadline  = _timer.elapsed_ms() + (requested ? uint64_t(SWITCH_MS) : 0),
+		.phase     = Use_job::Phase::SWITCH_PENDING,
+		.requested = requested });
+
+	if (!requested)
+		_switch_storage();
+
+	_update_timer();
+
+	return { State::RUNNING, "accepted, switching storage" };
+}
+
+
+void Chacheli::Main::_switch_storage()
+{
+	Use_job &job = *_use_job;
+
+	if (job.left.valid()) {
+		_managed.leave(job.left);
+		job.phase    = Use_job::Phase::ROUTING;
+		job.deadline = _timer.elapsed_ms() + REMOVE_MS;
+		return;
+	}
+
+	job.version  = _managed.storage(job.partition, true);
+	job.phase    = Use_job::Phase::PREPARING;
+	job.deadline = _timer.elapsed_ms() + PREPARE_MS;
+}
+
+
+void Chacheli::Main::_update_use(Node const &state, bool tick)
+{
+	if (!_use_job.constructed())
+		return;
+
+	Use_job &job = *_use_job;
+	uint64_t const now = _timer.elapsed_ms();
+
+	if (job.phase == Use_job::Phase::SWITCH_PENDING) {
+		if (tick && now >= job.deadline)
+			_switch_storage();
+		return;
+	}
+
+	if (job.phase == Use_job::Phase::ROUTING) {
+
+		bool routed = false;
+		state.for_each_sub_node("alias", [&] (Node const &alias) {
+			if (alias.attribute_value("name",  Storage::Name()) == "default_fs_rw"
+			 && alias.attribute_value("child", Storage::Name()) == "ram_fs")
+				routed = true; });
+
+		if (!routed && now < job.deadline)
+			return;
+
+		if (!routed)
+			warning("storage: default_fs_rw not at ram_fs after ", (unsigned)REMOVE_MS, " ms");
+
+		_managed.left();
+		_storage.end_use(job.left, false);
+		job.phase    = Use_job::Phase::RELEASING;
+		job.deadline = now + REMOVE_MS + PROBE_MS;
+		return;
+	}
+
+	if (job.phase == Use_job::Phase::RELEASING) {
+
+		/* a denied probe is retried on the timer only, as after a format */
+		Sculpt::Child_exit_state const fs { state, { job.left, ".fs" } };
+		if (fs.exists && now < job.deadline)
+			return;
+		if (tick && (_storage.probe(job.left) || now >= job.deadline)) {
+			if (now >= job.deadline)
+				warning("storage: '", job.left, "' not probed again after leaving it");
+			_end_use(true);
+		}
+		return;
+	}
+
+	Sculpt::Child_exit_state const prepare { state, "prepare" };
+
+	if (prepare.exists && prepare.exited
+	 && prepare.version == Sculpt::Child_exit_state::Version(job.version)) {
+		_managed.prepare_done();
+		_end_use(true);
+		return;
+	}
+
+	if (now >= job.deadline) {
+		warning("storage: 'prepare' of '", job.partition, "' did not exit, using ram_fs");
+		_managed.storage("ram", false);
+		_end_use(false);
+	}
+}
+
+
+void Chacheli::Main::_end_use(bool ok)
+{
+	Use_job const job = *_use_job;
+	_use_job.destruct();
+	_update_timer();
+
+	_storage.end_use(job.partition, ok);
+
+	/* the further children ('Children') may need the storage */
+	_managed.update();
+
+	if (!job.requested)
+		return;
+
+	if (ok)
+		_requests.finish({ State::DONE, { "using ", job.partition } });
+	else
+		_requests.finish({ State::FAILED, "prepare timed out, storage: ram" });
+}
+
+
+void Chacheli::Main::_update_format(Node const &state, bool tick)
+{
+	if (!_format_job.constructed())
+		return;
+
+	using Phase = Format_job::Phase;
+
+	Format_job &job = *_format_job;
+	uint64_t const now = _timer.elapsed_ms();
+
+	Sculpt::Child_exit_state const child { state, { job.partition, ".format" } };
+
+	if (job.phase == Phase::RUNNING) {
+		if (child.exists && child.exited
+		 && child.version == Sculpt::Child_exit_state::Version(job.version))
+			job.code = child.code;
+		else if (now >= job.deadline)
+			job.timed_out = true;
+		else
+			return;
+
+		_managed.format_done();
+		job.phase    = Phase::REMOVING;
+		job.deadline = now + REMOVE_MS;
+		return;
+	}
+
+	if (job.phase == Phase::REMOVING) {
+		if (child.exists && now < job.deadline)
+			return;
+
+		job.phase    = Phase::PROBING;
+		job.deadline = now + PROBE_MS;
+		if (_storage.end_format(job.partition))
+			_end_format();
+		return;
+	}
+
+	/* PROBING: retry a denied probe on the timer only */
+	if (tick && (_storage.probe(job.partition) || now >= job.deadline))
+		_end_format();
+}
+
+
+void Chacheli::Main::_end_format()
+{
+	Format_job const job = *_format_job;
+	_format_job.destruct();
+	_update_timer();
+
+	if (job.timed_out)
+		_requests.finish({ State::FAILED, "format timed out" });
+	else if (job.code == 0)
+		_requests.finish({ State::DONE, { "formatted ", job.partition } });
+	else
+		_requests.finish({ State::FAILED, _fail_reason(job) });
+}
+
+
+/**
+ * Reason of a failed format: mke2fs's last error 'mkfs.ext4: <reason>'
+ *
+ * Looked up in the system log /report/log since the start of the format,
+ * at most its last 'TAIL' bytes. Without such a line: the exit value.
+ */
+Chacheli::Request::Message Chacheli::Main::_fail_reason(Format_job const &job)
+{
+	Request::Message reason { "mke2fs exited with ", job.code, " (see lf log)" };
+
+	enum : size_t { TAIL = 32*1024 };
+	static char buf[TAIL];
+
+	char   const * const pattern = "mkfs.ext4: ";
+	size_t const         plen    = strlen(pattern);
+
+	uint64_t const size = _log_size();
+	uint64_t const from = max(job.log_start, size > TAIL ? size - TAIL : 0);
+	if (from >= size)
+		return reason;
+
+	size_t n = 0;
+	try {
+		Readonly_file const file { _vfs._root, "/report/log" };
+		n = file.read(Readonly_file::At { .pos = from }, { buf, size_t(size - from) });
+	}
+	catch (...) { return reason; }
+
+	for (size_t line = 0; line < n; ) {
+
+		size_t end = line;
+		while (end < n && buf[end] != '\n')
+			end++;
+
+		for (size_t i = line; i + plen <= end; i++) {
+			if (strcmp(buf + i, pattern, plen) != 0)
+				continue;
+
+			size_t const start = i + plen;
+			size_t       stop  = end;
+			if (stop > start && buf[stop - 1] == '\r') stop--;
+			reason = Request::Message(Cstring(buf + start, stop - start));
+			break;
+		}
+		line = end + 1;
+	}
+	return reason;
+}
+
+
+void Component::construct(Genode::Env &env)
+{
+	static Chacheli::Main main(env);
+}
