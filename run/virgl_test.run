@@ -1,0 +1,63 @@
+#
+# virglrenderer of goa-packages on Mesa without a VM: test-virgl hands out
+# surfaceless GLES contexts of Mesa's EGL, submits a clear as a guest's driver
+# would, and reads the result back. Mesa renders with softpipe here, with
+# panfrost on the phone (MESA_GPU=panfrost, not tried yet).
+#
+#   goa export -C ../goa-packages/virglrenderer
+#   goa export -C ../goa-packages/virgl_test
+#   cd build/arm_v8a && make run/virgl_test KERNEL=hw BOARD=virt_qemu_arm_v8a
+#
+
+assert {[have_spec arm_v8a]}
+
+proc goa_version { project } {
+	set fd [open [genode_dir]/../goa-packages/$project/version r]
+	set version [string trim [read $fd]]
+	close $fd
+	return $version
+}
+
+build { core init lib/ld timer lib/libc lib/libm lib/vfs lib/posix
+        lib/stdcxx lib/zlib lib/vfs_gpu }
+
+create_boot_directory
+
+import_from_depot iloskutov_pixel7/src/mesa26/[goa_version mesa26] \
+                  iloskutov_pixel7/src/virglrenderer/[goa_version virglrenderer] \
+                  iloskutov_pixel7/src/virgl_test/[goa_version virgl_test]
+
+# the Mesa driver is a tar of its own in the archive (not in the API)
+exec tar xf [run_dir]/genode/mesa26_gpu-softpipe.tar -C [run_dir]/genode
+
+install_config {
+config
++ parent-provides
+  + service ROM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start test-virgl | caps: 4000 | ram: 768M
+  + config
+    + vfs | + dir dev | + log
+    + libc | stdout: /dev/log | stderr: /dev/log
+  + route
+    + service ROM   | label: mesa26_gpu.lib.so | + parent | label: mesa26_gpu-softpipe.lib.so
+    + service Timer | + child timer
+    + any-service   | + parent
+-}
+
+build_boot_image [build_artifacts]
+
+append qemu_args " -nographic"
+
+run_genode_until {virgl_test: (PASS|FAIL)} 300
+if {![regexp {virgl_test: PASS} $output]} { exit 1 }
