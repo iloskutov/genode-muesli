@@ -1,0 +1,185 @@
+#
+# The Linux guest of the Waydroid VM with the sound and GNSS devices of the
+# VMM of goa-packages: kernel and read-only rootfs boot with 'init=/bin/sh' as
+# in run/vmm_linux_gl, the shell on hvc0 takes one command line: it reads 4
+# lines of the NMEA feed of nmea_replay on /dev/hvc1, and plays 1 s of a 1 kHz
+# square wave through ALSA (alsa-lib by Python's ctypes: the image has no
+# aplay and no PulseAudio test source) on the guest's virtio-snd card into
+# record_play_mixer, where test-record_check records it.
+#
+#   cd build/arm_v8a && make run/vmm_linux_av KERNEL=hw BOARD=virt_qemu_arm_v8a
+#
+# WAYDROID_DEPLOY names the image directory of the Yocto build, VM_RAM the
+# guest's RAM (default 384M).
+#
+
+assert {[have_spec arm_v8a]}
+
+source [genode_dir]/repos/muesli/run/vmm_guest.inc
+
+proc env_or { name default } {
+	return [expr {[info exists ::env($name)] ? $::env($name) : $default}] }
+
+set deploy [env_or WAYDROID_DEPLOY [genode_dir]/../waydroid_linux/build/tmp/deploy/images/waydroid-vm-arm64]
+set vm_ram [env_or VM_RAM 384M]
+
+foreach file { Image waydroid-vm-image-waydroid-vm-arm64.rootfs.ext4 } {
+	if {![file exists $deploy/$file]} {
+		puts stderr "Error: no $deploy/$file (WAYDROID_DEPLOY)"
+		exit 1 } }
+
+build [concat {
+	core init lib/ld timer server/log_terminal server/terminal_crosslink
+	test/terminal_expect_send driver/rtc/dummy server/vfs_block
+	server/record_play_mixer server/report_rom test/record_check app/nmea_replay
+} [vmm_libs]]
+
+create_boot_directory
+vmm_guest_import
+
+#
+# One line for the guest's shell (at most 511 characters, no '|': it
+# separates HID attributes)
+#
+set commands [join {
+	{mount -t proc p /proc}
+	{mount -t sysfs s /sys}
+	{mount -t tmpfs t /tmp}
+	{mount -t tmpfs t /run}
+	{head -n 4 /dev/hvc1}
+	{echo GNSS_DONE}
+	{python3 -c "import ctypes as c,array;a=c.CDLL('libasound.so.2');h=c.c_void_p();a.snd_pcm_open(c.byref(h),b'hw:0',0,0);a.snd_pcm_set_params(h,2,3,2,48000,1,500000);b=array.array('h',([8000]*48+[-8000]*48)*1000);a.snd_pcm_writei(h,c.c_void_p(b.buffer_info()[0]),48000);a.snd_pcm_drain(h)"}
+	{echo SOUND_DONE}
+	{sleep 2}
+	{poweroff -f}
+} "; "]
+
+install_config [string cat {
+config
++ parent-provides} [vmm_guest_parent_provides] {
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start log_terminal | ram: 2M
+  + provides | + service Terminal
+  + route | + any-service | + parent
+
++ start terminal_crosslink
+  + provides | + service Terminal
+  + route | + any-service | + parent
+
++ start dummy_rtc
+  + provides | + service Rtc
+  + config | year: 2026 | month: 11 | day: 18 | hour: 12 | minute: 0 | second: 0
+  + route | + any-service | + parent
+
++ start rootfs | ram: 4M
+  + binary vfs_block
+  + provides | + service Block
+  + config
+    + vfs | + rom rootfs.ext4
+    + default-policy | file: /rootfs.ext4 | block_size: 512 | writeable: no
+  + route | + any-service | + parent
+
++ start report_rom | ram: 2M
+  + provides
+    + service Report
+    + service ROM
+  + config
+  + route | + any-service | + parent
+
++ start mixer | caps: 200 | ram: 4M
+  + binary record_play_mixer
+  + provides
+    + service Record
+    + service Play
+  + config | jitter_ms: 10 | record_period_ms: 10
+    + mix left  | + play | label_suffix: left
+    + mix right | + play | label_suffix: right
+    + policy | label_suffix: left  | record: left
+    + policy | label_suffix: right | record: right
+  + route
+    + service Timer  | + child timer
+    + service Report | + child report_rom
+    + any-service    | + parent
+
++ start test-record_check | ram: 2M
+  + config | min_cycles: 300 | max_cycles: 100000 | min_ms: 300 | max_ms: 20000
+  + route
+    + service Record | + child mixer
+    + service Timer  | + child timer
+    + any-service    | + parent
+
++ start gnss_link
+  + binary terminal_crosslink
+  + provides | + service Terminal
+  + route | + any-service | + parent
+
++ start nmea_replay
+  + config | rom: track.nmea | period_ms: 1000
+  + route
+    + service Terminal | + child gnss_link
+    + service Timer    | + child timer
+    + any-service      | + parent
+
++ start shell
+  + binary test-terminal_expect_send
+  + config | expect: vmshready | verbose: yes
+  |          send: } $commands {
+  + route
+    + service Terminal | + child terminal_crosslink
+    + any-service      | + parent
+
++ start vmm | caps: 4000 | ram: } [expr {[regsub {M$} $vm_ram ""] + 700}]M {
+  + config | kernel_rom: linux | ram_size: } $vm_ram { | cpu_count: 1
+  |          cpu_type: arm,cortex-a53 | gic_version: 3 | rtc: yes
+  |          bootargs: root=/dev/vda ro console=ttyAMA0 console=hvc0 init=/bin/sh PS1=vmshready
+    + vfs
+      + dir dev
+        + log
+        + jitterentropy random
+    + libc | stdout: /dev/log | stderr: /dev/log | rng: /dev/random
+    + virtio_device vda  | type: block
+    + virtio_device hvc0 | type: console
+    + virtio_device gnss | type: console
+    + virtio_device snd0 | type: sound
+  + route
+    + service Terminal | label: earlycon | + child log_terminal
+    + service Terminal | label: hvc0     | + child terminal_crosslink
+    + service Terminal | label: gnss     | + child gnss_link
+    + service Play     | + child mixer
+    + service Timer    | + child timer
+    + service Rtc      | + child dummy_rtc
+    + service Block    | label: vda      | + child rootfs
+    + service ROM      | label: mesa26_gpu.lib.so | + parent | label: mesa26_gpu-softpipe.lib.so
+    + any-service      | + parent
+-}]
+
+# the files of the deploy directory are symlinks
+exec cp -fL --remove-destination $deploy/Image bin/linux
+exec cp -fL --remove-destination $deploy/waydroid-vm-image-waydroid-vm-arm64.rootfs.ext4 bin/rootfs.ext4
+file copy -force [genode_dir]/repos/muesli/src/app/nmea_replay/track.nmea bin/track.nmea
+build_boot_image [list {*}[build_artifacts] linux rootfs.ext4 track.nmea]
+
+append qemu_args " -nographic -cpu neoverse-n1"
+
+run_genode_until {\[init -> vmm\] guest: system off} 1800
+
+exec rm -f bin/linux bin/rootfs.ext4
+
+set failed {}
+foreach {what pattern} {
+	gnss     {shell\] \$GPRMC,[0-9.]+,A,}
+	card     {VirtIO SoundCard}
+	sound    {record_check: PASS}
+	done     {SOUND_DONE} } {
+	if {![regexp $pattern $output]} { lappend failed $what } }
+
+if {[llength $failed]} {
+	puts stderr "Error: vmm_linux_av: not seen: $failed"
+	exit 1 }
+puts "vmm_linux_av: PASS"

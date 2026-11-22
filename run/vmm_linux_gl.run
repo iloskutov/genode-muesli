@@ -1,0 +1,196 @@
+#
+# The Linux guest of the Waydroid VM renders with virgl in the VMM of
+# goa-packages: its kernel
+# and read-only rootfs boot with 'init=/bin/sh' (Waydroid's first-boot init
+# runs longer than 15 min under the two levels of emulation), the shell on
+# the virtio console (its prompt 'vmshready' from the kernel's command line, the
+# environment of init) takes one command line from test-terminal_expect_send:
+# it shows the kernel's virtio-gpu features, runs the compositor cage with
+# wlroots' GLES2 renderer on the guest's Mesa (virgl driver) for some
+# seconds, prints the GL renderer, and powers off. virglrenderer renders on
+# Mesa's softpipe in the VMM. The same guest on Qemu with virgl on the PC's
+# GL: tool/vm_linux_qemu -device virtio-gpu-gl-device -display egl-headless
+#
+#   cd build/arm_v8a && make run/vmm_linux_gl KERNEL=hw BOARD=virt_qemu_arm_v8a
+#
+# Does not pass in Qemu (2026-11-18): every GLES context of Mesa's softpipe
+# takes more than 100 MiB (the VMM's own, virglrenderer's context 0, one per
+# context of the guest), and the board has 2 GiB with the boot image in it;
+# core runs out of RAM while cage renders. The guest's kernel negotiates
+# virgl and the capsets before that. Meant for the phone (panfrost).
+#
+# WAYDROID_DEPLOY names the image directory of the Yocto build, VM_RAM the
+# guest's RAM (default 320M: Qemu's board has 2 GiB, with the boot image and
+# Mesa in the VMM). QEMU_DISPLAY=gtk shows the screen.
+#
+
+assert {[have_spec arm_v8a]}
+assert {[have_include power_on/qemu]}
+
+source [genode_dir]/repos/muesli/run/vmm_guest.inc
+
+proc env_or { name default } {
+	return [expr {[info exists ::env($name)] ? $::env($name) : $default}] }
+
+set deploy [env_or WAYDROID_DEPLOY [genode_dir]/../waydroid_linux/build/tmp/deploy/images/waydroid-vm-arm64]
+set vm_ram [env_or VM_RAM 320M]
+
+foreach file { Image waydroid-vm-image-waydroid-vm-arm64.rootfs.ext4 } {
+	if {![file exists $deploy/$file]} {
+		puts stderr "Error: no $deploy/$file (WAYDROID_DEPLOY)"
+		exit 1 } }
+
+build [concat {
+	core init lib/ld timer server/log_terminal server/terminal_crosslink
+	test/terminal_expect_send driver/rtc/dummy server/vfs_block
+	driver/platform driver/virtdev_rom driver/framebuffer/virtio server/nitpicker
+} [vmm_libs]]
+
+create_boot_directory
+vmm_guest_import
+
+#
+# One line for the guest's shell (at most 511 characters, no '|': it
+# separates HID attributes), cage's log goes to /tmp/cage.log, its GL lines
+# and exit status to the console. The kernel's virtio-gpu features reach the
+# PL011 log at boot.
+#
+set commands [join {
+	{mount -t proc p /proc}
+	{mount -t sysfs s /sys}
+	{mount -t tmpfs t /tmp}
+	{mount -t tmpfs t /run}
+	{(seatd -u root >/dev/null 2>&1 &)}
+	{sleep 2}
+	{XDG_RUNTIME_DIR=/tmp WLR_NO_HARDWARE_CURSORS=1 cage -d -- sleep 10 >/tmp/cage.log 2>&1}
+	{echo CAGE_EXIT $?}
+	{grep -i 'GL renderer' /tmp/cage.log}
+	{grep -i 'GL version' /tmp/cage.log}
+	{echo GUEST_DONE}
+	{poweroff -f}
+} "; "]
+
+install_config [string cat {
+config
++ parent-provides} [vmm_guest_parent_provides] {
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start log_terminal | ram: 2M
+  + provides | + service Terminal
+  + route | + any-service | + parent
+
++ start terminal_crosslink
+  + provides | + service Terminal
+  + route | + any-service | + parent
+
++ start dummy_rtc
+  + provides | + service Rtc
+  + config | year: 2026 | month: 11 | day: 18 | hour: 12 | minute: 0 | second: 0
+  + route | + any-service | + parent
+
++ start rootfs | ram: 4M
+  + binary vfs_block
+  + provides | + service Block
+  + config
+    + vfs | + rom rootfs.ext4
+    + default-policy | file: /rootfs.ext4 | block_size: 512 | writeable: no
+  + route | + any-service | + parent
+
++ start virtdev_rom | ram: 640K
+  + provides | + service ROM
+  + route | + any-service | + parent
+
++ start platform | ram: 2M | managing_system: yes
+  + provides
+    + service Platform
+    + service Dma
+  + config
+    + policy | label_prefix: virtio_fb | info: yes | + device gpu0
+  + route
+    + service ROM | label: devices | + child virtdev_rom
+    + any-service | + parent
+
++ start nitpicker | caps: 200 | ram: 4M
+  + provides
+    + service Gui
+    + service Capture
+    + service Event
+  + config
+    + capture
+    + background | color: #000000
+    + domain default | layer: 1 | content: client | label: no
+    + default-policy | domain: default
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+
++ start virtio_fb | caps: 120 | ram: 50M
+  + binary virtio_mmio_fb
+  + route
+    + service Platform | + child platform
+    + service Dma      | + child platform
+    + service Capture  | + child nitpicker
+    + service Timer    | + child timer
+    + any-service      | + parent
+
++ start shell
+  + binary test-terminal_expect_send
+  + config | expect: vmshready | verbose: yes
+  |          send: } $commands {
+  + route
+    + service Terminal | + child terminal_crosslink
+    + any-service      | + parent
+
++ start vmm | caps: 4000 | ram: } [expr {[regsub {M$} $vm_ram ""] + 1000}]M {
+  + config | kernel_rom: linux | ram_size: } $vm_ram { | cpu_count: 1
+  |          cpu_type: arm,cortex-a53 | gic_version: 3 | rtc: yes
+  |          bootargs: root=/dev/vda ro console=ttyAMA0 console=hvc0 init=/bin/sh PS1=vmshready
+    + vfs
+      + dir dev
+        + log
+        + jitterentropy random
+    + libc | stdout: /dev/log | stderr: /dev/log | rng: /dev/random
+    + virtio_device vda  | type: block
+    + virtio_device hvc0 | type: console
+    + virtio_device gpu0 | type: gpu | virgl: yes | width: 640 | height: 480
+  + route
+    + service Terminal | label: earlycon | + child log_terminal
+    + service Terminal | label: hvc0     | + child terminal_crosslink
+    + service Timer    | + child timer
+    + service Rtc      | + child dummy_rtc
+    + service Block    | label: vda      | + child rootfs
+    + service Gui      | + child nitpicker
+    + service ROM      | label: mesa26_gpu.lib.so | + parent | label: mesa26_gpu-softpipe.lib.so
+    + any-service      | + parent
+-}]
+
+# the files of the deploy directory are symlinks
+exec cp -fL --remove-destination $deploy/Image bin/linux
+exec cp -fL --remove-destination $deploy/waydroid-vm-image-waydroid-vm-arm64.rootfs.ext4 bin/rootfs.ext4
+build_boot_image [list {*}[build_artifacts] linux rootfs.ext4]
+
+set display none
+if {[info exists ::env(QEMU_DISPLAY)]} { set display $::env(QEMU_DISPLAY) }
+append qemu_args " -nographic -display $display -cpu neoverse-n1"
+
+run_genode_until {\[init -> vmm\] guest: system off} 1800
+
+exec rm -f bin/linux bin/rootfs.ext4
+
+set failed {}
+foreach {what pattern} {
+	virgl    {\[drm\] features: \+virgl}
+	cage     {CAGE_EXIT 0}
+	renderer {GL renderer: virgl}
+	done     {GUEST_DONE} } {
+	if {![regexp $pattern $output]} { lappend failed $what } }
+
+if {[llength $failed]} {
+	puts stderr "Error: vmm_linux_gl: not seen: $failed"
+	exit 1 }
+puts "vmm_linux_gl: PASS"

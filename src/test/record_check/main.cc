@@ -7,7 +7,9 @@
  * sound (samples above 0.05) ended, it logs its duration, the cycles of
  * each channel (by sign changes), the frequency these give, and the peak.
  * "record_check: PASS" for 950...1050 cycles on both channels within 0.7 to
- * 1.3 s (the 1000 cycles of the guest's 1 s at 1 kHz), else "FAIL".
+ * 1.3 s (the 1000 cycles of the guest's 1 s at 1 kHz), else "FAIL". The
+ * limits are attributes of the config: min_cycles, max_cycles, min_ms,
+ * max_ms.
  *
  * The cycles, not the frequency, are checked: the mixer converts the
  * sample rates by the timing it observes of its clients, under the two
@@ -19,6 +21,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <base/attached_rom_dataspace.h>
 #include <base/component.h>
 #include <base/log.h>
 #include <record_session/connection.h>
@@ -56,6 +59,13 @@ struct Record_check::Main
 	enum { FRAMES = 480, SILENCE_MS = 300 };
 
 	Env &_env;
+
+	Attached_rom_dataspace _config { _env, "config" };
+
+	unsigned const _min_cycles = _config.node().attribute_value("min_cycles", 950u);
+	unsigned const _max_cycles = _config.node().attribute_value("max_cycles", 1050u);
+	unsigned const _min_ms     = _config.node().attribute_value("min_ms",     700u);
+	unsigned const _max_ms     = _config.node().attribute_value("max_ms",     1300u);
 
 	Record::Connection _left  { _env, "left"  };
 	Record::Connection _right { _env, "right" };
@@ -110,8 +120,9 @@ struct Record_check::Main
 		log("record_check: ", ms, " ms of sound in ", _periods, " periods, cycles left ",
 		    _ch[0].cycles(), " right ", _ch[1].cycles(), " (", _ch[0].hz(ms), " Hz), peak ",
 		    (unsigned)(_ch[0].peak * 1000), "/1000");
-		auto ok_cycles = [] (Channel const &c) { return c.cycles() >= 950 && c.cycles() <= 1050; };
-		bool const ok = ms >= 700 && ms <= 1300 && ok_cycles(_ch[0]) && ok_cycles(_ch[1]);
+		auto ok_cycles = [&] (Channel const &c) {
+			return c.cycles() >= _min_cycles && c.cycles() <= _max_cycles; };
+		bool const ok = ms >= _min_ms && ms <= _max_ms && ok_cycles(_ch[0]) && ok_cycles(_ch[1]);
 		log("record_check: ", ok ? "PASS" : "FAIL");
 	}
 
