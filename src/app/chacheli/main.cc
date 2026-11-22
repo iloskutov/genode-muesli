@@ -44,6 +44,13 @@
  * tells the index done or failed, or 'download_timeout_s' (top node of
  * /model/manager, default 120) passed.
  *
+ * Packages: the requests 'prepare' (download a pkg, query its blueprint,
+ * answer the route candidates) and 'deploy' (append the child with its
+ * routes to /model/deploy, wait until it runs) install a pkg of the depot
+ * ('install.h'). A UI app goes to the catalog /model/catalog instead, the
+ * shell's report of the apps to run becomes the option /model/option/apps
+ * ('apps.h').
+ *
  * The binary includes sculpt_manager sources (Genode Labs, AGPL-3) and is
  * distributed under the AGPL-3 as a whole.
  */
@@ -67,6 +74,8 @@
 #include <storage.h>
 #include <managed_option.h>
 #include <download.h>
+#include <install.h>
+#include <apps.h>
 
 namespace Chacheli {
 
@@ -97,6 +106,9 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 		_vfs, "/model/request", *this, &Main::_handle_request };
 
 	Storage _storage { _env, _heap };
+
+	/* the UI apps, before the manager config names the shell's report */
+	Apps _apps { _heap, _vfs };
 
 	void _handle_manager(Node const &);
 	void _handle_store(Node const &);
@@ -130,6 +142,8 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 
 	Managed_option _managed { _vfs, *this, _last, _adopted };
 
+	Install _install { _heap, _vfs, _timer, _download, _requests, _apps };
+
 	void _handle_timer();
 
 	Signal_handler<Main> _timer_handler { _env.ep(), *this, &Main::_handle_timer };
@@ -143,6 +157,7 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 		PREPARE_MS        = 120*1000, /* for the child 'prepare' to exit */
 		DEFAULT_BOOT_S    = 30,       /* for the storage choice at boot */
 		DEFAULT_SYNC_S    = 120,      /* for an index or pkg download */
+		DEFAULT_DEPLOY_S  = 30,       /* for an installed child to start */
 	};
 
 	/*
@@ -229,11 +244,13 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 
 	uint64_t         _manager_value(char const *attr, uint64_t default_value);
 	Request::Message _timeout_message();
+	Answer           _install_refusal();
 
 	void _update_timer()
 	{
 		bool const job = _format_job.constructed() || _use_job.constructed()
-		              || _sync_job.constructed() || !_storage_chosen;
+		              || _sync_job.constructed() || _install.busy()
+		              || !_storage_chosen;
 		_timer.trigger_periodic(job ? TICK_MS*1000 : 0);
 	}
 
@@ -256,7 +273,7 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 	/**
 	 * Action interface
 	 */
-	Answer perform(Request const &request, Node const &) override
+	Answer perform(Request const &request, Node const &node) override
 	{
 		if (request.action == "format")
 			return _start_format(request.partition);
@@ -266,6 +283,20 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 
 		if (request.action == "sync")
 			return _start_sync(request.user);
+
+		if (request.action == "prepare" || request.action == "deploy") {
+			Answer const refusal = _install_refusal();
+			if (refusal.state == State::FAILED)
+				return refusal;
+
+			Answer const answer = (request.action == "prepare")
+				? _install.prepare(request.pkg,
+				                   _manager_value("download_timeout_s", DEFAULT_SYNC_S))
+				: _install.deploy(request, node,
+				                  _manager_value("deploy_timeout_s", DEFAULT_DEPLOY_S));
+			_update_timer();
+			return answer;
+		}
 
 		return { State::FAILED, { "unknown action: ", request.action } };
 	}
@@ -288,6 +319,7 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 	{
 		_managed.update();
 		_update_sync();
+		_install.download_changed();
 		_update_timer();
 	}
 
@@ -323,6 +355,9 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 
 void Chacheli::Main::_handle_manager(Node const &manager)
 {
+	_apps.report_path(manager.attribute_value("apps_report",
+		Apps::Path("faenschterli/faenschterli/apps")));
+
 	Storage::Name const server =
 		manager.attribute_value("block_server", Storage::Name("part_block"));
 
@@ -512,6 +547,9 @@ void Chacheli::Main::_handle_timer()
 		_update_use(state, true); });
 
 	_update_sync();
+
+	if (_install.busy())
+		_install.tick(_timeout_message());
 	_update_timer();
 }
 
@@ -870,6 +908,26 @@ Chacheli::Request::Message Chacheli::Main::_timeout_message()
 		return "download timed out (storage switch in progress)";
 	return "download timed out";
 }
+
+
+/**
+ * Refusal of 'prepare', 'deploy', 'uninstall' and 'clean', RUNNING if none
+ */
+Chacheli::Request::Answer Chacheli::Main::_install_refusal()
+{
+	if (_use_job.constructed() || _format_job.constructed())
+		return { State::FAILED, "chacheli busy" };
+
+	return { State::RUNNING, { } };
+}
+
+
+/*
+ * Defined by sculpt_manager's main.cc for its graph, used by
+ * 'Runtime_config::update_from_node' for the selected child only. Chacheli
+ * selects no child.
+ */
+bool Sculpt::Runtime_config::hidden_from_graph(Start_name const &) { return false; }
 
 
 void Component::construct(Genode::Env &env)

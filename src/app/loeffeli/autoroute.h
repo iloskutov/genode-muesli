@@ -1,0 +1,136 @@
+/*
+ * \brief  The routes of an install, chosen by rules
+ * \author Ivan Loskutov
+ * \date   2026-11-15
+ *
+ * 'lf depot install' takes a route for each requirement of a pkg that has
+ * no '--route' flag from these rules, over the candidates Chacheli answered to
+ * 'prepare' ('<server>' or '<server>:<name>', 'parent' for the parent):
+ *
+ *   <type>:<name>          the one candidate that provides a service of
+ *                          the type with that name (a channel, e.g.
+ *                          'rom:call_state' -> 'telephony:call_state',
+ *                          'gui:focus' -> 'gui:focus')
+ *   gui of a UI app        the shell: the one candidate of another server
+ *                          than 'gui' that provides an unnamed 'gui'
+ *   gui, gui:<name>        the GUI server 'gui'
+ *   event                  the GUI server 'gui'
+ *   rom:catalog            'model', the catalog of the UI apps
+ *   report, report:<name>  'report', the reports of the system
+ *   fs, fs:<name>          'default_fs_rw', the file system in use
+ *   rtc                    'rtc', the RTC driver (on the Pixel the
+ *                          platform driver provides an Rtc as well)
+ *
+ * A rule whose candidate is not there leaves the requirement to the
+ * single candidate, a question on a terminal, or a refusal.
+ *
+ * The servers 'gui', 'model', 'report', 'default_fs_rw' and 'rtc' are
+ * those of the base image (options muesli, muesli_gui, managed, board).
+ *
+ * A route of the types below gives a pkg access to input, the screen's
+ * content, or hardware: chosen by a rule, it is a permission that the
+ * user grants ('permission').
+ */
+
+/*
+ * SPDX-License-Identifier: MIT
+ */
+
+#ifndef _AUTOROUTE_H_
+#define _AUTOROUTE_H_
+
+/* Genode includes */
+#include <util/string.h>
+
+namespace Loeffeli::Autoroute {
+
+	using Id = Genode::String<100>;
+
+	/**
+	 * Server of a candidate id, 'gui' of 'gui:focus'
+	 */
+	static inline Id server(Id const &candidate)
+	{
+		char const * const s = candidate.string();
+		char const * const colon = strchr(s, ':');
+		return colon ? Id(Genode::Cstring(s, size_t(colon - s))) : candidate;
+	}
+
+	/**
+	 * Name of a candidate's service, empty if unnamed
+	 */
+	static inline Id name(Id const &candidate)
+	{
+		char const * const colon = strchr(candidate.string(), ':');
+		return colon ? Id(colon + 1) : Id();
+	}
+
+	/**
+	 * Index of the candidate the rules choose, -1 if they choose none
+	 *
+	 * \param type        the requirement's service type ('rom', 'gui', ...)
+	 * \param label       its name ('call_state'), empty if unnamed
+	 * \param candidates  'count' candidate ids
+	 * \param app         the pkg is a UI app (it has an 'app' file)
+	 */
+	template <typename CANDIDATES>
+	static int choose(Id const &type, Id const &label, CANDIDATES const &candidates,
+	                  unsigned count, bool app)
+	{
+		auto find = [&] (auto const &match) {
+			int found = -1;
+			for (unsigned i = 0; i < count; i++)
+				if (match(candidates[i].id)) {
+					if (found >= 0) return -1;   /* not the one */
+					found = int(i);
+				}
+			return found; };
+
+		auto server_is = [&] (char const *s) {
+			return find([&] (Id const &c) { return c == s; }); };
+
+		/* a channel: a service of this name */
+		if (label.length() > 1) {
+			int const channel = find([&] (Id const &c) { return name(c) == label; });
+			if (channel >= 0)
+				return channel;
+		}
+
+		if (type == "gui") {
+			if (app && label.length() <= 1) {
+				int const shell = find([&] (Id const &c) {
+					return name(c).length() <= 1 && server(c) != "gui"
+					                              && server(c) != "parent"; });
+				if (shell >= 0)
+					return shell;
+			}
+			return server_is("gui");
+		}
+
+		if (type == "event")                       return server_is("gui");
+		if (type == "rom" && label == "catalog")   return server_is("model");
+		if (type == "report")                      return server_is("report");
+		if (type == "fs")                          return server_is("default_fs_rw");
+		if (type == "rtc")                         return server_is("rtc");
+
+		return -1;
+	}
+
+	/**
+	 * Whether a route of 'type' is a permission
+	 */
+	static inline bool permission(Id const &type)
+	{
+		static char const * const types[] = {
+			"event", "capture", "platform", "dma", "io_mem", "io_port", "irq",
+			"trace", "vm", "usb", "usb_host", "block", "pin_state",
+			"pin_control", "i2c" };
+
+		for (char const *t : types)
+			if (type == t)
+				return true;
+		return false;
+	}
+}
+
+#endif /* _AUTOROUTE_H_ */

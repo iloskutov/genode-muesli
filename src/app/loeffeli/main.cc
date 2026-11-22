@@ -23,6 +23,7 @@
 #include <partitions.h>
 #include <configs.h>
 #include <depot.h>
+#include <install.h>
 
 namespace Loeffeli {
 
@@ -54,7 +55,7 @@ namespace Loeffeli {
 		  "model files that differ from the image: list them, save them\n      to the storage in use (config/<VERSION>/), copy the saved ones back",
 		  Configs::command },
 		{ "depot", Depot::synopsis,
-		  "the depot providers: list them, add or remove one, download\n      their index anew",
+		  "the depot providers: list them, add or remove one, download\n      their index anew; install a pkg with its routes",
 		  Depot::command },
 	};
 

@@ -30,6 +30,7 @@
  *                             the index first (as Sculpt's), so lf keeps
  *                             the former one and writes it back if the
  *                             sync failed ('kept the former index')
+ *   lf depot install <pkg> ...  installs a pkg with its routes (install.h)
  */
 
 /*
@@ -52,7 +53,8 @@
 namespace Loeffeli::Depot {
 
 	static constexpr char const *synopsis =
-		"lf depot [add <name> <url> --pubkey <file> | remove <name> | list [<name>] | sync [<name>]]";
+		"lf depot [add <name> <url> --pubkey <file> | remove <name> | list [<name>] | sync [<name>] |\n"
+		"          install <user>/pkg/<name>[/<version>] [--route <requirement>=<candidate>]... ...]";
 
 	static constexpr char const *depot_dir    = "/data/depot";
 	static constexpr char const *manager_path = "/model/manager";
@@ -70,6 +72,7 @@ namespace Loeffeli::Depot {
 	int remove(char const *name);
 	int sync(char const *name);
 	int list_packages(char const *name);
+	int install(Args &);  /* install.h */
 
 	/* the architecture the image runs, entries for others are skipped */
 	static constexpr char const *arch = "arm_v8a";
@@ -185,6 +188,18 @@ namespace Loeffeli::Depot {
 	}
 
 	/**
+	 * Archive path of the newest version of pkg 'pkg' ('<user>/pkg/<name>')
+	 * in the index of its provider
+	 *
+	 * For 'lf depot install': the entry with the greatest version
+	 * (versions sort as strings: 'YYYY-MM-DD-x'). An entry without a version
+	 * yields 'pkg' itself.
+	 *
+	 * \return  false if the index has no such pkg or no index
+	 */
+	bool newest_pkg_version(char const *user, Path const &pkg, Path &result);
+
+	/**
 	 * Split 'path' of an index entry into '<user>/pkg/<name>' and version
 	 *
 	 * 'provider' is the user of a path that is a plain name.
@@ -213,14 +228,38 @@ namespace Loeffeli::Depot {
 }
 
 
+inline bool Loeffeli::Depot::newest_pkg_version(char const *user, Path const &pkg, Path &result)
+{
+	bool found = false;
+	Path newest { };
+
+	for_each_index_entry(user, [&] (Genode::String<256> const &, Path const &path,
+	                                Genode::String<256> const &) {
+		Path entry { }, version { };
+		split_pkg_path(user, path, entry, version);
+		if (entry != pkg || (found && strcmp(newest.string(), version.string()) >= 0))
+			return;
+		newest = version;
+		found  = true;
+	});
+
+	if (found)
+		result = newest.length() > 1 ? Path(pkg, "/", newest) : pkg;
+	return found;
+}
+
+
 inline int Loeffeli::Depot::command(Args &args)
 {
 	char const *pubkey = nullptr;
 	if (!args.option("--pubkey", pubkey))
 		return usage(synopsis);
 
-	/* the first word */
+	/* the first word, the others are install's */
 	char const * const sub = args.take();
+	if (sub && strcmp(sub, "install") == 0)
+		return pubkey ? usage(synopsis) : install(args);
+
 	if (!sub)
 		return (args.empty() && !pubkey) ? list() : usage(synopsis);
 
