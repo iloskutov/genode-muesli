@@ -1,0 +1,22 @@
+#!/bin/bash
+#
+# The source tree of the f2fs host test, made once into a new directory
+# (its content is fixed: the same seed each time)
+#
+set -euo pipefail
+t=$1
+[ -e "$t" ] && exit 0
+mkdir -p "$t"/dir/sub "$t"/big_dir "$t"/empty_dir
+gen() { python3 -I -c "import random,sys; random.seed($2); sys.stdout.buffer.write(random.randbytes($1))"; }
+gen 100      1 > "$t"/inline_small
+gen 3000     2 > "$t"/inline_max_maybe
+gen 3500     3 > "$t"/just_over_inline
+gen 524288   4 > "$t"/dir/nv_like.bin
+gen 3780608  5 > "$t"/dir/in_inode_full      # 923 blocks
+gen 6000000  6 > "$t"/dir/sub/direct_nodes   # beyond the 923 blocks of the inode
+gen 12000000 7 > "$t"/indirect               # into the first indirect node
+: > "$t"/empty
+echo -n 1 > "$t"/dir/sub/one_byte
+for i in $(seq 1 600); do echo "entry $i" > "$t"/big_dir/file_with_a_longer_name_$i; done
+ln -s dir/nv_like.bin "$t"/link
+ln -s "$(printf 'x%.0s' $(seq 1 200))" "$t"/dir/long_link
