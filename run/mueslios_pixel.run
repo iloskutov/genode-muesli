@@ -1,0 +1,92 @@
+#
+# MüesliOS base on the Google Pixel 7
+#
+# Built by Sculpt's own repos/gems/run/sculpt.run from
+# sculpt/mueslios-google_pixel7.sculpt, as run/mueslios_qemu: the static
+# init of Sculpt, the runtime with the options board, muesli, muesli_gui,
+# managed and adb_usb; the base pkg is pkg/muesli in place of pkg/sculpt.
+#
+# adb goes over the USB cable ('usb_adb', serial number G-genode) and
+# trusts the PC's ~/.android/adbkey.pub (ADB_KEY names another file). The
+# storage is Müesli's store in the reservation file of Android's
+# 'userdata'. WiFi is off; its
+# firmware is the phone's, copied to /data/proprietary by 'lf proprietary
+# import <bundle>' from a bundle made on the PC (tool/proprietary_bundle)
+# once the storage is in use.
+#
+#   repos/muesli/tool/mueslios_depot fetch     (BOARD=google_pixel7)
+#   repos/pixel/tool/device_test mueslios_pixel 600
+#
+#   export ADB_LIBUSB=0
+#   adb -s G-genode shell lf status
+#
+
+assert {[have_board google_pixel7]}
+
+set ::env(SCULPT) mueslios
+
+#
+# Recipes of the shell (repos/ports) and of pkgs that Sculpt's depot index
+# lists (bsd_audio of dde_bsd), for the run tool and the depot tool
+#
+foreach repo { ports dde_bsd } {
+	if {[lsearch $repositories [genode_dir]/repos/$repo] < 0} {
+		lappend repositories [genode_dir]/repos/$repo } }
+set ::env(REPOSITORIES) [join $repositories " "]
+
+rename import_from_depot import_from_depot_of_sculpt
+proc import_from_depot { args } {
+	set archives {}
+	foreach archive $args {
+		if {![regexp {^(.*)/pkg/sculpt$} $archive dummy user]} {
+			lappend archives $archive
+			continue }
+		set fd [open [genode_dir]/repos/muesli/recipes/pkg/muesli/archives r]
+		foreach line [split [read $fd] "\n"] {
+			if {$line ne ""} { lappend archives [regsub {^_/} $line "$user/"] } }
+		close $fd
+	}
+	import_from_depot_of_sculpt {*}$archives
+}
+
+set adb_key [file join $::env(HOME) .android adbkey.pub]
+if {[info exists ::env(ADB_KEY)]} { set adb_key $::env(ADB_KEY) }
+if {![file exists $adb_key]} {
+	puts stderr "Error: no adb key '$adb_key' (run 'adb start-server' once to create it)"
+	exit 1 }
+
+#
+# The boot modules besides Sculpt's: the adb keys and the board's devices
+#
+rename build_boot_image build_boot_image_of_sculpt
+proc build_boot_image { args } {
+	set fd [open $::adb_key r]
+	set key [string trim [read $fd]]
+	close $fd
+	set fd [open [run_dir]/genode/adb_keys w]
+	puts $fd $key
+	close $fd
+	copy_file [file join [repository_contains board/google_pixel7/devices] \
+	                     board google_pixel7 devices] [run_dir]/genode/devices
+	build_boot_image_of_sculpt {*}$args
+}
+
+#
+# Core comes from the board's depot archive and must have the serial reset
+# monitor (REBOOT=serial), as every image of the phone, so that device_test
+# can reset it: an archive without it (or none) is built anew
+#
+set core_archive genodelabs/bin/arm_v8a/base-hw-google_pixel7
+set core_lib [depot_dir]/$core_archive/[_current_depot_archive_version src base-hw-google_pixel7]/core-hw-google_pixel7.a
+if {![file exists $core_lib] || [catch { exec grep -q Rsbm $core_lib }]} {
+	puts "building $core_archive with REBOOT=serial"
+	exec make -C [genode_dir] -f tool/depot/create -j16 FORCE=1 REBOOT=serial \
+	          $core_archive >@ stdout 2>@ stderr
+	if {[catch { exec grep -q Rsbm $core_lib }]} {
+		puts stderr "Error: $core_lib lacks the serial reset monitor"
+		exit 1 }
+}
+
+source [genode_dir]/repos/gems/run/sculpt.run
+
+run_genode_until forever

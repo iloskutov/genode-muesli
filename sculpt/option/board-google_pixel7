@@ -1,0 +1,158 @@
+option
+
++ child platform | binary: gs201_platform | ram: 2M | caps: 200 | priority: driver | managing_system: yes
+  . also the wall clock: the PMIC's RTC (rtc: yes of sculpt/platform)
+  + provides
+    + platform
+    + dma
+    + rtc
+  + connect
+    + io_mem      | + parent
+    + irq         | + parent
+    + rom config  | + child model | label: child/platform
+    + rom devices | + parent
+    + rm          | + parent
+    + rom         | + parent
+
++ child gs201_pio | binary: gs201_pio | ram: 2M | caps: 150 | priority: driver
+  . the pins of the drivers below (repos/muesli/run/pixel_board.inc)
+  + provides
+    + pin_state
+    + pin_control
+    + irq
+  + config
+    + select hsi2c13_scl    | bank: gpp25 | index: 0 | function: 2
+    + select hsi2c13_sda    | bank: gpp25 | index: 1 | function: 2
+    + out    panel_reset    | bank: gpa7  | index: 1 | default: yes
+    + select spi0_clk       | bank: gpp20 | index: 0 | function: 3
+    + select spi0_mosi      | bank: gpp20 | index: 1 | function: 3
+    + select spi0_miso      | bank: gpp20 | index: 2 | function: 3
+    + out    touch_reset    | bank: gpp23 | index: 2 | default: yes
+    + out    spi0_cs        | bank: gpp20 | index: 3 | default: yes
+    + in     touch_int      | bank: gpa7  | index: 0 | irq: falling
+    + in     power          | bank: gpa10 | index: 0 | irq: edges | pull: up
+    + in     vol_up         | bank: gpa8  | index: 5 | irq: edges
+    + in     vol_down       | bank: gpa10 | index: 1 | irq: edges | pull: up
+    + out    pcie1_perst    | bank: gph2  | index: 0 | default: no
+    + out    wlan_reg_on    | bank: gph2  | index: 4 | default: no
+    + select pcie1_clkreq   | bank: gph2  | index: 1 | function: 2 | pull: up
+    + in     wlan_dev_wake  | bank: gph2  | index: 5 | pull: down
+    + in     wlan_host_wake | bank: gpa6  | index: 1 | pull: down
+    + policy | label: exynos_fb -> gpa7-1     | pin: panel_reset
+    + policy | label: ft3658_touch -> gpp23-2 | pin: touch_reset
+    + policy | label: ft3658_touch -> gpp20-3 | pin: spi0_cs
+    + policy | label: ft3658_touch -> 84      | pin: touch_int
+    + policy | label: gs201_keys -> power     | pin: power
+    + policy | label: gs201_keys -> vol_up    | pin: vol_up
+    + policy | label: gs201_keys -> vol_down  | pin: vol_down
+    + policy | label: wifi -> gph2-0          | pin: pcie1_perst
+    + policy | label: wifi -> gph2-4          | pin: wlan_reg_on
+  + connect
+    + platform | + child platform
+    + rom      | + parent
+
++ child exynos_ufs | binary: exynos_ufs | ram: 128M | caps: 500 | priority: driver
+  . the phone's storage, unit sda (its GPT holds 'userdata')
+  + provides | + block
+  + config
+    + policy | label_prefix: part_block | device: sda | writeable: yes
+  + connect
+    + platform | + child platform
+    + dma      | + child platform
+    + rom dtb  | + parent | label: exynos_ufs-google_pixel7.dtb
+    + rom      | + parent
+
++ child part_block | binary: part_block | ram: 10M | caps: 120 | priority: driver
+  . 'userdata' (31) to extent_block only
+  + provides | + block
+  + config
+    + report | partitions: yes
+    + policy | label_prefix: extent_block | partition: 31 | writeable: yes
+  + connect
+    + block  | + child exynos_ufs
+    + report | + child report
+    + rom    | + parent
+
++ child extent_block | binary: extent_block | ram: 8M | caps: 150 | priority: driver
+  . Müesli's store: the reservation file that Android pinned in its
+  . userdata, served to Chacheli's
+  . probes read-only, to the format and file-system children writeable
+  + provides | + block
+  + config | partition: userdata
+    + policy | label_prefix: chacheli | writeable: no
+    + default-policy | writeable: yes
+  + connect
+    + block  | + child part_block
+    + report | + child report
+    + rom    | + parent
+
++ child exynos_fb | binary: exynos_fb | ram: 96M | caps: 500 | priority: driver
+  . the panel, 1080x2400; on or off as the lock screen reports it (report
+  . "display" of lock, option muesli_gui), as in the phone demo
+  + connect
+    + rom config  | + child report | label: lock/display
+    + platform    | + child platform
+    + dma         | + child platform
+    + pin_state   | + child gs201_pio
+    + pin_control | + child gs201_pio
+    + capture     | + child gui
+    + rom dtb     | + parent | label: exynos_fb-google_pixel7.dtb
+    + rom         | + parent
+
++ child ft3658_touch | binary: ft3658_touch | ram: 32M | caps: 300 | priority: driver
+  + connect
+    + platform    | + child platform
+    + dma         | + child platform
+    + pin_state   | + child gs201_pio
+    + pin_control | + child gs201_pio
+    + irq         | + child gs201_pio
+    + event       | + child event_filter | label: touch
+    + rom dtb     | + parent | label: ft3658_touch-google_pixel7.dtb
+    + rom         | + parent
+
++ child gs201_keys | binary: gs201_keys | ram: 1M | caps: 100 | priority: driver
+  + config
+    + key | name: KEY_POWER      | pin: power
+    + key | name: KEY_VOLUMEUP   | pin: vol_up
+    + key | name: KEY_VOLUMEDOWN | pin: vol_down
+  + connect
+    + pin_state | + child gs201_pio
+    + irq       | + child gs201_pio
+    + event     | + child event_filter | label: keys
+    + rom       | + parent
+
++ child rtc | binary: dummy_rtc | ram: 1M | caps: 100 | priority: driver
+  . the wall clock of the apps, a fixed start time as on Qemu
+  + provides | + rtc
+  + config | year: 2026 | month: 11 | day: 20 | hour: 12 | minute: 0 | second: 0
+  + connect | + rom | + parent
+
++ child wifi | binary: wifi | ram: 128M | caps: 500 | enabled: no
+  . 'lf wifi on' enables it; the firmware is the phone's, in the storage
+  . (/proprietary/vendor/firmware, lf proprietary)
+  + config
+  | + report | mac_address: true
+  | + libc | stdout: /dev/log | stderr: /dev/log | rtc: /dev/rtc | rng: /dev/urandom
+  | + vfs
+  |   + dir dev
+  |     + jitterentropy random
+  |     + jitterentropy urandom
+  |     + log
+  |     + null
+  |     + inline rtc | : 2026-11-20 12:00
+  |   + dir firmware | + fs | label: firmware -> /
+  + connect
+    + platform                      | + child platform
+    + dma                           | + child platform
+    + pin_state                     | + child gs201_pio
+    + pin_control                   | + child gs201_pio
+    + irq                           | + child gs201_pio
+    + uplink                        | + child network  | label: wifi
+    + report                        | + child report
+    + fs firmware                   | + child default_fs_rw | prepend_resource: /proprietary/vendor/firmware
+    + rom wifi_config               | + child model    | label: child/wifi
+    + rom wifi.lib.so               | + parent | label: pixel_wifi.lib.so
+    + rom dtb                       | + parent | label: pixel_wifi-google_pixel7.dtb
+    + rom                           | + parent
+    + rm                            | + parent
+-

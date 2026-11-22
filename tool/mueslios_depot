@@ -8,6 +8,9 @@
 #
 #   tool/mueslios_depot fetch|build|serve|stop|tamper|untamper
 #
+#   BOARD (default virt_qemu_arm_v8a) is the image's board, google_pixel7
+#   for run/mueslios_pixel
+#
 #   fetch     the Genode archives of the image and of the phone's pkgs as
 #             Genode Labs released them, at the versions of the tree's
 #             recipes (tool/depot/download from depot.genode.org, signatures
@@ -36,7 +39,8 @@
 #             with the test key (the archives are those to be published, only
 #             the signatures differ)
 #   serve     python3 http.server on 127.0.0.1:8580 over that public dir
-#             (http://10.0.2.2:8580 in the Qemu guest), pid file
+#             (http://10.0.2.2:8580 in the Qemu guest; SERVE_BIND=0.0.0.0
+#             for the phone on the LAN), pid file
 #   stop      kill the server
 #   tamper    flip a byte in the published pkg archive (the .sig stays)
 #   untamper  restore it
@@ -72,7 +76,7 @@ die() { echo "mueslios_depot: $*" >&2; exit 1; }
 
 pkgs="muesli_hello muesli_fs muesli_bundle"
 
-board=virt_qemu_arm_v8a
+board=${BOARD:-virt_qemu_arm_v8a}
 
 goa_dir=$(realpath "$genode_dir/../goa-packages")
 goa_user=iloskutov_pixel7
@@ -217,8 +221,11 @@ cmd_fetch()
 	[ -z "$local_bins" ] ||
 		make -C "$genode_dir" -f tool/depot/create -j16 $local_bins
 
-	# core of the image, a version of its own
-	make -C "$genode_dir" -f tool/depot/create -j16 UPDATE_VERSIONS=1 \
+	# core of the image, a version of its own; the phone's with the serial
+	# reset monitor (REBOOT=serial), as every image of the phone
+	local reboot=""
+	[ "$board" = google_pixel7 ] && reboot="REBOOT=serial"
+	make -C "$genode_dir" -f tool/depot/create -j16 UPDATE_VERSIONS=1 $reboot \
 	     "genodelabs/bin/$arch/base-hw-$board"
 }
 
@@ -321,7 +328,7 @@ cmd_serve()
 	[ -d "$public_dir/$user" ] || die "nothing published, run 'build' first"
 
 	(cd "$var_dir" && exec python3 -I -m http.server "$port" \
-	                       --bind 127.0.0.1 --directory "$public_dir") \
+	                       --bind "${SERVE_BIND:-127.0.0.1}" --directory "$public_dir") \
 		< /dev/null > "$var_dir/server.log" 2>&1 &
 	echo $! > "$pid_file"
 

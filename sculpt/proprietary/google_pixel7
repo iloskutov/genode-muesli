@@ -1,0 +1,56 @@
+#
+# The proprietary files of the Pixel 7: the recipe of tool/proprietary_bundle.
+# Roots only: the libraries
+# come from the closure of the ELF files (DT_NEEDED) on the input build.
+# The device data (NV with the IMEIs) is not here: a private bundle of its
+# own.
+#
+
+device panther
+
+# vendor builds this recipe was tested with
+tested google/panther/panther:17/CP3A.261005.002.A1/16269273:user/release-keys
+
+# wifi (BCM4389)
+file /vendor/firmware/fw_bcmdhd.bin
+file /vendor/firmware/fw_bcmdhd.map
+file /vendor/firmware/bcmdhd.cal*
+file /vendor/firmware/bcmdhd_clm.blob*
+file /vendor/firmware/sarconfig.info
+
+# audio (AoC, amplifier DSP)
+file /vendor/firmware/aoc.bin
+file /vendor/firmware/cs35l41-dsp1-spk-prot.wmfw
+file /vendor/firmware/cs35l41-dsp1-spk-prot.bin
+file /vendor/firmware/R-cs35l41-dsp1-spk-prot.bin
+file /vendor/etc/mixer_paths.xml
+
+# voice tuning of a call, made from the vendor's parameter file as the
+# audio HAL does
+voice_tuning vendor/etc/voice_tuning /vendor/etc/aoc/HANDSET.dat
+
+# the modem daemons by their init files, the RIL library by its property
+init /vendor/etc/init/cbd.rc
+init /vendor/etc/init/rild_exynos.rc
+init /vendor/etc/init/rfsd.rc
+init /vendor/etc/init/init.modem.rc
+init /vendor/etc/init/init.shared_modem_platform_l.rc
+prop vendor.rild.libpath
+
+# libraries rild and its RIL library load at run time (dlopen)
+file /vendor/lib64/libsitril.so
+file /vendor/lib64/libgooglerilaudio.so
+file /vendor/lib64/libnetutils.so
+file /vendor/lib64/libsqlite.so
+file /vendor/lib64/libxml2.so
+file /vendor/lib64/vendor.google.whitechapel.audio.audioext@4.0.so
+file /vendor/lib64/vendor.google.whitechapel.audio.extension-V*-ndk.so
+file /vendor/lib64/vendor.radio.base.so
+file /vendor/lib64/vendor.radio.protocol.sit.base.so
+file /vendor/lib64/vendor.radio.protocol.sit.json.so
+file /vendor/lib64/vendor.radio.protocol.sit.stream.so
+
+# data of the daemons
+file /vendor/etc/modem_stat.conf
+tree /vendor/firmware/carrierconfig
+tree /vendor/firmware/uecapconfig

@@ -1,0 +1,51 @@
+# MüesliOS on the Google Pixel 7 (run/mueslios_pixel): the static init of
+# Sculpt with the runtime of the deploy 'muesli' (the GUI base with the lock
+# screen, no shell), the manager Chacheli, and lf in an adb shell over the USB
+# cable. The base pkg is pkg/muesli (run/mueslios_pixel swaps it for
+# pkg/sculpt).
+
+# configuration decisions
+deploy:       muesli
+manager:      mueslios
+ram_fs:       depot
+network:      muesli
+gui:          mueslios
+event_filter: mueslios
+font:         mueslios
+
+# boot modules built from this tree; loeffeli is the shell's /bin/lf,
+# chacheli the headless manager
+build: app/loeffeli app/chacheli
+
+# drivers of the board option
+build: driver/platform/gs201 driver/pin/gs201 driver/rtc/dummy
+build: driver/framebuffer/exynos driver/touch/ft3658 driver/keys/gs201
+
+# adb over USB (option adb_usb)
+build: driver/i2c/gs201 driver/usb_gadget/exynos app/usb_adb
+
+# the storage: the UFS, its partitions, Müesli's store in 'userdata'
+# (the reservation file), mke2fs and the ext4 plug-in
+build: driver/ufs/exynos server/part_block server/extent_block
+build: app/mke2fs lib/vfs_ext4
+
+# WiFi, off until 'lf wifi on'; the firmware comes from the storage
+build: driver/wifi lib/pixel_wifi lib/wpa_supplicant lib/wpa_driver_nl80211
+build: lib/libnl lib/libcrypto-minimal lib/libssl-minimal
+
+# the copier of the proprietary bundle (lf proprietary import)
+build: app/proprietary_import
+
+# the lock screen of the GUI base (option muesli_gui)
+build: app/lock
+
+# the base's init, sandbox and libc from this tree, with the pixel7 fixes
+# that are not released yet (sandbox: running children reported as
+# running; libc: defaults without <libc> node); they replace the released
+# archives of pkg/muesli in the image, the depot keeps the released ones
+build: init lib/sandbox lib/libc
+
+# the shell's binaries and libraries as boot modules
+import: src/bash-minimal src/coreutils src/vim-minimal
+import: src/ncurses src/libc src/posix src/vfs_pipe src/vfs_lwip
+import: src/vfs_jitterentropy src/stdcxx

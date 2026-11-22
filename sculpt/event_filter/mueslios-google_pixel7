@@ -1,0 +1,11 @@
+config
+
+. the touchscreen and the power and volume keys of the phone
++ output
+  + merge
+    + input touch
+    + input keys
+
++ policy | label: touch | input: touch
++ policy | label: keys  | input: keys
+-

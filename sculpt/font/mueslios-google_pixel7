@@ -1,0 +1,14 @@
+config
+
+. the sizes of run/gui_pixel.inc for the panel of 1080x2400 (416 dpi)
++ vfs
+  + rom Vera.ttf
+  + rom VeraMono.ttf
+  + dir font
+    + dir title      | + ttf regular | path: /Vera.ttf     | size_px: 80 | cache: 1M
+    + dir text       | + ttf regular | path: /Vera.ttf     | size_px: 48 | cache: 512K
+    + dir annotation | + ttf regular | path: /Vera.ttf     | size_px: 36 | cache: 512K
+    + dir monospace  | + ttf regular | path: /VeraMono.ttf | size_px: 44 | cache: 512K
+
++ default-policy | root: /font
+-

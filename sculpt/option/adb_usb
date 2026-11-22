@@ -1,0 +1,119 @@
+option
+
++ child shell_fs | binary: vfs | ram: 32M | caps: 200
+  + provides | + fs
+  + config
+    + vfs
+      + tar bash-minimal.tar
+      + tar coreutils.tar
+      + tar vim-minimal.tar
+      + dir bin
+        + rom loeffeli
+        + symlink lf | target: loeffeli
+      + dir dev
+        + null
+        + zero
+        + inline rtc | : 2026-01-01 00:00
+        + dir pipe | + pipe
+      + dir tmp | + ram
+    + default-policy | root: / | writeable: yes
+  + connect
+    + rom | + parent
+
++ child shell_rom | binary: cached_fs_rom | ram: 16M | caps: 100
+  + provides | + rom
+  + config
+  + connect
+    + fs | + child shell_fs
+    + rm | + parent
+
++ child adb | binary: init | ram: 260M | caps: 4000 | priority: driver
+  . adb over the phone's USB cable: the gadget driver with the Type-C
+  . controller on hsi2c13 (repos/muesli/run/usb_adb_pixel) and 'usb_adb',
+  . in an init of their own, as the runtime has no Usb_gadget session;
+  . the adb keys are the boot module 'adb_keys' (the PC's adbkey.pub)
+  + config
+  | + parent-provides
+  | | + service ROM
+  | | + service PD
+  | | + service RM
+  | | + service CPU
+  | | + service LOG
+  | | + service Timer
+  | | + service Platform
+  | | + service Dma
+  | | + service File_system
+  | | + service Report
+  | + default | caps: 100 | ram: 1M
+  | + start gs201_i2c | ram: 2M
+  | | + provides | + service I2c
+  | | + config | bus_speed_hz: 400000
+  | |   + allow  | bus_address: 0x25
+  | |   + policy | label_prefix: exynos_usb_gadget | bus_address: 0x25 | max_write: 2
+  | | + route | + any-service | + parent
+  | + start exynos_usb_gadget | caps: 300 | ram: 32M
+  | | + provides | + service Usb_gadget
+  | | + config | vendor_id:    0x18d1
+  | |          | product_id:   0x4ee7
+  | |          | manufacturer: Genode
+  | |          | product:      Pixel 7
+  | |          | serial:       G-genode
+  | |          | max_power_ma: 100
+  | |   + function | label: adb
+  | | + route
+  | |   + service ROM | label: dtb | + parent | label: exynos_usb_gadget-google_pixel7.dtb
+  | |   + service I2c | + child gs201_i2c
+  | |   + any-service | + parent
+  | + start usb_adb | caps: 3000 | ram: 200M
+  | | + config | name: mueslios | model: Pixel 7 | device: panther
+  | | |        | logcat_file: /report/log
+  | | | + vfs
+  | | |   + dir data   | + fs | label: target -> /
+  | | |   + dir model  | + fs | label: model -> /
+  | | |   + dir report | + fs | label: report -> /
+  | | | + auth | keys: /keys/adb_keys
+  | | |   + vfs
+  | | |     + dir dev  | + jitterentropy random
+  | | |     + dir keys | + rom adb_keys
+  | | | + shell | binary: /bin/bash | ram: 48M | caps: 1000
+  | | |   + config
+  | | |   | + libc | stdin: /dev/terminal | stdout: /dev/terminal | stderr: /dev/terminal
+  | | |   |        pipe: /dev/pipe | rtc: /dev/rtc
+  | | |   | + vfs
+  | | |   |   + dir dev | + device | + terminal
+  | | |   |   + fs | label: shell -> / | buffer_size: 278528
+  | | |   |   + dir model  | + fs | label: model -> /
+  | | |   |   + dir report | + fs | label: report -> /
+  | | |   |   + dir data   | + fs | label: target -> /
+  | | |   | + env | key: HOME  | value: /
+  | | |   | + env | key: TERM  | value: screen
+  | | |   | + env | key: PATH  | value: /bin
+  | | |   | + env | key: SHELL | value: /bin/bash
+  | | |   + route
+  | | |     + service ROM         | label_prefix: /bin | + parent | identity: shell
+  | | |     + service File_system | label: shell -> /  | + parent | label: shell -> /
+  | | |     + service File_system | label: model -> /  | + parent | label: model -> /
+  | | |     + service File_system | label: report -> / | + parent | label: report -> /
+  | | |     + service File_system | label: target -> / | + parent | label: target -> /
+  | | |     + any-service         | + parent
+  | | + route
+  | |   + service Usb_gadget  | + child exynos_usb_gadget
+  | |   + service File_system | label_prefix: shell ->  | + parent | label: shell -> /
+  | |   + service File_system | label_prefix: model ->  | + parent | label: model -> /
+  | |   + service File_system | label_prefix: report -> | + parent | label: report -> /
+  | |   + service File_system | label_prefix: target -> | + parent | label: target -> /
+  | |   + any-service         | + parent
+  + connect
+    + platform                                       | + child platform
+    + dma                                            | + child platform
+    + fs shell                                       | + child shell_fs
+    + fs model                                       | + child model   | identity: rw
+    + fs report                                      | + child report
+    + fs target                                      | + child default_fs_rw
+    + report                                         | + child report
+    + rom | label_last: auth_answer                  | + child report
+    + rom | label_last: /bin/bash                    | + child shell_rom
+    + rom | label_prefix: usb_adb -> shell -> /bin   | + child shell_rom
+    + rom                                            | + parent
+    + rm                                             | + parent
+-
