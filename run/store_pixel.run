@@ -1,0 +1,113 @@
+#
+# Müesli's storage on the Pixel 7: ext4 in the reservation file
+#
+# The chain of run/store_linux on the phone: 'exynos_ufs' -> 'part_block' ->
+# 'extent_block' on 'userdata' (GPT partition 31), which finds the pinned file
+# Android made by its extent header and serves it as 'store'. One step per
+# boot, chosen by STEP:
+#
+#   scan     (default) only the scan: 'extent_block' logs the header it
+#            found, or why there is none; nothing is written, the UFS
+#            and the partition are read-only
+#   format   mke2fs on the store: exit value 0
+#   ops      test-fs_ops on the ext4 plug-in (without filling the file
+#            system): PASS
+#   inspect  test-fs_ops inspect: lists the root, reads
+#            'written-by-genode' if a former inspect left it, writes it
+#
+#   STEP=format repos/pixel/tool/device_test store_pixel 120
+#
+# Once the file is set up by Android (doc: hand test), the order is scan,
+# format, ops, inspect, inspect again (the file is read back), then
+# Android must still boot with the file, its pin and its extents.
+#
+
+assert {[have_board google_pixel7]}
+
+source [genode_dir]/repos/muesli/run/store.inc
+
+set step [expr {[info exists ::env(STEP)] ? $::env(STEP) : "scan"}]
+
+switch $step {
+	scan    { set client "" }
+	format  { set client [store_mke2fs_start eb_store] }
+	ops     { set client [store_fs_ops_start eb_store "dir: ops"] }
+	inspect { set client [store_fs_ops_start eb_store "mode: inspect | probe: written-by-genode"] }
+	default { puts stderr "STEP must be scan, format, ops or inspect"; exit 1 }
+}
+
+set writeable [expr {$step == "scan" ? "no" : "yes"}]
+
+build [concat { core init lib/ld timer driver/platform/gs201 driver/ufs/exynos } \
+              { server/part_block } [store_build_components]]
+
+create_boot_directory
+
+install_config [subst {
+config
++ parent-provides
+  + service ROM
+  + service IRQ
+  + service IO_MEM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+
++ default | caps: 100 | ram: 1M
+
++ default-route
+  + any-service
+    + parent
+    + any-child
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
+[extent_block_report_start]
+
++ start platform | caps: 150 | ram: 2M | managing_system: yes
+  + binary gs201_platform
+  + provides
+    + service Platform
+    + service Dma
+  + config
+    + policy | label_prefix: exynos_ufs | info: yes
+      + device ufs
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+
++ start exynos_ufs | caps: 500 | ram: 128M
+  + provides | + service Block
+  + config
+    + default-policy | device: sda | writeable: $writeable
+  + route
+    + service ROM | label: dtb | + parent | label: exynos_ufs-google_pixel7.dtb
+    + service Platform | + child platform
+    + service Dma      | + child platform
+    + service Timer    | + child timer
+    + any-service      | + parent
+
++ start part_block | ram: 10M
+  + provides | + service Block
+  + config
+    + report | partitions: yes
+    + policy | label_prefix: eb_store | partition: 31 | writeable: $writeable
+  + route
+    + service Block | + child exynos_ufs
+    + any-service
+      + parent
+      + any-child
+[extent_block_start eb_store userdata part_block]
+$client
+-
+}]
+
+copy_file [file join [repository_contains board/google_pixel7/devices] \
+                     board google_pixel7 devices] [run_dir]/genode/devices
+
+build_boot_image [build_artifacts]
+
+run_genode_until forever

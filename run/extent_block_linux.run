@@ -24,7 +24,7 @@
 
 assert {[have_spec linux]}
 
-source [genode_dir]/repos/muesli/run/extent_block.inc
+source [genode_dir]/repos/muesli/run/store.inc
 
 build {
 	core init timer lib/ld lib/vfs

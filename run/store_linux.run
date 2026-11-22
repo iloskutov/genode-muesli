@@ -1,0 +1,145 @@
+#
+# Müesli's storage on Linux: ext4 in the reservation file
+#
+# The storage chain of the phone on a host
+# file: 'tool/extent_header store-image' makes a 256 MiB 'userdata' with a
+# file of 96 MiB in three extents, out of disk order; 'vfs_block' serves it
+# through 'lx_fs', 'extent_block' finds the file and serves its store.
+# Four boots on the same image:
+#
+#   1 format   mke2fs: exit value 0; on the host the volume "MUESLI" without
+#              metadata_csum, e2fsck clean
+#   2 ops      test-fs_ops on the ext4 plug-in, the file system filled up
+#              too; the session is killed, on the host e2fsck after the
+#              journal replay finds nothing to repair
+#   3 write    test-fs_ops inspect: creates 'written-by-genode'
+#   4 read     after the restart the file is there
+#
+# At the end no block outside the file and none of its header area changed.
+#
+#   make run/store_linux KERNEL=linux BOARD=linux
+#
+
+assert {[have_spec linux]}
+
+source [genode_dir]/repos/muesli/run/store.inc
+
+build [concat { core init timer lib/ld server/lx_fs server/vfs_block } \
+              [store_build_components]]
+
+create_boot_directory
+
+set tool   [genode_dir]/repos/muesli/tool/extent_header
+set images [run_dir]/genode/images
+set image  $images/userdata.img
+set store  [run_dir]/store.img
+
+proc config { client } {
+	return [subst {
+config
++ parent-provides
+  + service ROM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+
++ default | caps: 100 | ram: 1M
+
++ default-route
+  + any-service
+    + parent
+    + any-child
+
++ start timer
+  + provides | + service Timer
+
++ start lx_fs | caps: 200 | ram: 4M | ld: no
+  + provides | + service File_system
+  + config
+    + default-policy | root: /images | writeable: yes
+
++ start vfs_block | caps: 200 | ram: 16M
+  + provides | + service Block
+  + config
+    + vfs | + fs | buffer_size: 1M
+    + policy | label: eb_store -> userdata | file: /userdata.img | block_size: 4096 | writeable: yes
+[extent_block_report_start]
+[extent_block_start eb_store userdata vfs_block]
+$client
+-
+}]
+}
+
+proc boot { client wait timeout } {
+	global linux_spawn_id output
+	install_config [config $client]
+	build_boot_image [build_artifacts]
+	run_genode_until $wait $timeout
+	kill_spawned $linux_spawn_id
+	return $output
+}
+
+proc check { ok what } {
+	if {!$ok} {
+		puts stderr "FAIL: $what"
+		exit 1 }
+	puts "OK: $what"
+}
+
+#
+# The store on the host, after its journal was replayed: e2fsck output
+#
+proc host_fsck { } {
+	global tool image store
+	exec $tool extract $image $store
+	catch { exec e2fsck -E journal_only -y $store 2>@1 } replay
+	set failed [catch { exec e2fsck -fn $store 2>@1 } out]
+	return [list $failed "$replay\n$out"]
+}
+
+install_config [config ""]
+build_boot_image [build_artifacts]
+
+exec rm -rf $images
+exec mkdir -p $images
+exec $tool store-image $image
+
+puts "\n=== 1 format ==="
+set out [boot [store_mke2fs_start eb_store] {child "mke2fs" exited with exit value -?\d+} 300]
+check [regexp {child "mke2fs" exited with exit value 0} $out] "mke2fs"
+
+exec $tool extract $image $store
+set sb [exec dumpe2fs -h $store 2>/dev/null]
+check [regexp {Filesystem volume name:\s+MUESLI} $sb] "label MUESLI"
+check [expr {[regexp {has_journal} $sb] && ![regexp {metadata_csum} $sb]}] \
+      "journal, no metadata_csum"
+lassign [host_fsck] failed fsck
+if {$failed} { puts $fsck }
+check [expr {!$failed}] "e2fsck after the format"
+
+puts "\n=== 2 ops ==="
+set out [boot [store_fs_ops_start eb_store "fill: yes"] {fs_ops: (PASS|FAIL)[^\n]*\n} 600]
+check [regexp {fs_ops: PASS} $out] "fs_ops"
+check [regexp {ext4: "MUESLI" mounted read-write with journal} $out] "mounted read-write"
+lassign [host_fsck] failed fsck
+if {$failed} { puts $fsck }
+check [expr {!$failed}] "e2fsck after the operations"
+
+puts "\n=== 3 write ==="
+set out [boot [store_fs_ops_start eb_store "mode: inspect"] {fs_ops: inspected} 120]
+check [regexp {fs_ops: write done} $out] "written-by-genode created"
+
+puts "\n=== 4 read ==="
+set out [boot [store_fs_ops_start eb_store "mode: inspect | probe: written-by-genode"] \
+              {fs_ops: inspected} 120]
+check [regexp {fs_ops: probe written-by-genode size=1000 } $out] \
+      "written-by-genode read after the restart"
+
+lassign [host_fsck] failed fsck
+if {$failed} { puts $fsck }
+check [expr {!$failed}] "e2fsck at the end"
+check [expr {![catch { exec $tool outside $image } result]}] "nothing outside the file changed"
+
+exec rm -rf $images $store
+puts "\nstore_linux: all checks passed"

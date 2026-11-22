@@ -17,6 +17,17 @@
 #     the run: what the test wrote to the store is at the file's blocks,
 #     every other block is unchanged.
 #
+#   extent_header store-image <image> [--at <block>]
+#   extent_header extract <image> <store>
+#   extent_header outside <image>
+#
+#     For run/store_linux: a 'userdata' of 256 MiB with a file of 96 MiB in
+#     three extents (with --at: written into the partition of an existing
+#     disk image that starts at that block, run/mueslios_qemu); the store
+#     (the file without its header area) copied out of an image, for
+#     e2fsck and dumpe2fs on the host; the check that no block outside the
+#     file changed.
+#
 # SPDX-License-Identifier: MIT
 #
 
@@ -215,6 +226,91 @@ def cmd_verify(args):
     sys.exit(1 if failures else 0)
 
 
+#
+# Store image of run/store_linux
+#
+
+STORE_DEVICE_BLOCKS = 128 * AREA_BLOCKS    # 256 MiB
+STORE_EXTENTS = [                          # 96 MiB, out of disk order
+    (100 * AREA_BLOCKS, 16 * AREA_BLOCKS),
+    (20 * AREA_BLOCKS, 24 * AREA_BLOCKS),
+    (60 * AREA_BLOCKS, 8 * AREA_BLOCKS),
+]
+
+
+def cmd_store_image(args):
+    at = args.at or 0
+    with open(args.image, "r+b" if args.at is not None else "wb") as f:
+        f.seek(at * BLOCK)
+        for b in range(STORE_DEVICE_BLOCKS):
+            f.write(background(b))
+        f.seek((at + STORE_EXTENTS[0][0]) * BLOCK)
+        f.write(header_area(STORE_EXTENTS, 1))
+    blocks = sum(n for _, n in STORE_EXTENTS) - AREA_BLOCKS
+    print(f"{args.image}: store of {blocks} blocks")
+
+
+def find_header(img, device_blocks):
+    """the one valid header of the image: (block, extents)"""
+    found = []
+    for step in range(device_blocks // AREA_BLOCKS):
+        b = step * AREA_BLOCKS
+        img.seek(b * BLOCK)
+        head = img.read(BLOCK)
+        if head[:16] != MAGIC or crc32c(head[:60]) != struct.unpack_from("<I", head, 60)[0]:
+            continue
+        (count,) = struct.unpack_from("<I", head, 40)
+        (list_crc,) = struct.unpack_from("<I", head, 56)
+        lst = img.read(count * 16)
+        if crc32c(lst) != list_crc:
+            continue
+        found.append((b, [struct.unpack_from("<QQ", lst, i * 16) for i in range(count)]))
+    if len(found) != 1:
+        sys.exit(f"{len(found)} valid headers")
+    return found[0]
+
+
+def store_blocks(extents):
+    """device blocks of the store in its order"""
+    file_block = 0
+    for start, n in extents:
+        for i in range(n):
+            if file_block >= AREA_BLOCKS:
+                yield start + i
+            file_block += 1
+
+
+def cmd_extract(args):
+    size = os.path.getsize(args.image) // BLOCK
+    with open(args.image, "rb") as img, open(args.store, "wb") as out:
+        _, extents = find_header(img, size)
+        for b in store_blocks(extents):
+            img.seek(b * BLOCK)
+            out.write(img.read(BLOCK))
+
+
+def cmd_outside(args):
+    """no block outside the file and none of its header area changed"""
+    size = os.path.getsize(args.image) // BLOCK
+    with open(args.image, "rb") as img:
+        head_block, extents = find_header(img, size)
+        store = set(store_blocks(extents))
+        area  = header_area(extents, 1)
+        bad = 0
+        for b in range(size):
+            if b in store:
+                continue
+            k = b - head_block
+            want = area[k*BLOCK:(k+1)*BLOCK] if 0 <= k < len(area) // BLOCK else background(b)
+            img.seek(b * BLOCK)
+            if img.read(BLOCK) != want:
+                if bad < 5:
+                    print(f"block {b} changed" + (" (header area)" if 0 <= k < AREA_BLOCKS else ""))
+                bad += 1
+    print("outside: " + ("OK" if not bad else f"{bad} blocks changed"))
+    sys.exit(1 if bad else 0)
+
+
 def main():
     p = argparse.ArgumentParser(description="extent header of Müesli's reservation file")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -232,6 +328,20 @@ def main():
     v = sub.add_parser("verify")
     v.add_argument("dir")
     v.set_defaults(fn=cmd_verify)
+
+    si = sub.add_parser("store-image")
+    si.add_argument("image")
+    si.add_argument("--at", type=int, default=None)
+    si.set_defaults(fn=cmd_store_image)
+
+    ex = sub.add_parser("extract")
+    ex.add_argument("image")
+    ex.add_argument("store")
+    ex.set_defaults(fn=cmd_extract)
+
+    ou = sub.add_parser("outside")
+    ou.add_argument("image")
+    ou.set_defaults(fn=cmd_outside)
 
     args = p.parse_args()
     args.fn(args)
