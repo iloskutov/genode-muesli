@@ -22,6 +22,7 @@
 #include <status.h>
 #include <partitions.h>
 #include <configs.h>
+#include <depot.h>
 
 namespace Loeffeli {
 
@@ -52,6 +53,9 @@ namespace Loeffeli {
 		{ "configs", Configs::synopsis,
 		  "model files that differ from the image: list them, save them\n      to the storage in use (config/<VERSION>/), copy the saved ones back",
 		  Configs::command },
+		{ "depot", Depot::synopsis,
+		  "the depot providers: list them, add or remove one, download\n      their index anew",
+		  Depot::command },
 	};
 
 	static void print_help(FILE *out)

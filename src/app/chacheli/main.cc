@@ -38,6 +38,12 @@
  * 'P.fs' still ran), and the request is done once P could be probed
  * again (its Block session is free).
  *
+ * Depot providers: the request 'sync' with a 'user' downloads the index
+ * <user>/index/<VERSION> anew with Sculpt's download chain ('download.h')
+ * onto the storage in use. It stays running until /report/update/state
+ * tells the index done or failed, or 'download_timeout_s' (top node of
+ * /model/manager, default 120) passed.
+ *
  * The binary includes sculpt_manager sources (Genode Labs, AGPL-3) and is
  * distributed under the AGPL-3 as a whole.
  */
@@ -54,11 +60,13 @@
 /* sculpt_manager includes */
 #include <vfs.h>
 #include <model/child_exit_state.h>
+#include <model/sculpt_version.h>
 
 /* local includes */
 #include <request.h>
 #include <storage.h>
 #include <managed_option.h>
+#include <download.h>
 
 namespace Chacheli {
 
@@ -68,7 +76,7 @@ namespace Chacheli {
 }
 
 
-struct Chacheli::Main : Action, Managed_option::Children
+struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 {
 	using Answer = Request::Answer;
 	using State  = Request::State;
@@ -76,6 +84,8 @@ struct Chacheli::Main : Action, Managed_option::Children
 	Env &_env;
 
 	Heap _heap { _env.ram(), _env.rm() };
+
+	Sculpt::Sculpt_version const _sculpt_version { _env };
 
 	Vfs _vfs { _env, _heap };
 
@@ -116,6 +126,8 @@ struct Chacheli::Main : Action, Managed_option::Children
 
 	Timer::Connection _timer { _env };
 
+	Download _download { _env, _heap, _vfs, _timer, *this, _last + 1 };
+
 	Managed_option _managed { _vfs, *this, _last, _adopted };
 
 	void _handle_timer();
@@ -130,6 +142,7 @@ struct Chacheli::Main : Action, Managed_option::Children
 		SWITCH_MS         = 2*1000,   /* for lf's answer to reach the adb client */
 		PREPARE_MS        = 120*1000, /* for the child 'prepare' to exit */
 		DEFAULT_BOOT_S    = 30,       /* for the storage choice at boot */
+		DEFAULT_SYNC_S    = 120,      /* for an index or pkg download */
 	};
 
 	/*
@@ -199,11 +212,28 @@ struct Chacheli::Main : Action, Managed_option::Children
 	void   _end_use(bool ok);
 	void   _choose_storage(Node const &manager, Node const &gpt);
 
+	/*
+	 * The running index update of a provider
+	 */
+	struct Sync_job
+	{
+		Request::User  user;
+		Download::Path path;      /* <user>/index/<VERSION> */
+		uint64_t       deadline;  /* ms */
+	};
+
+	Constructible<Sync_job> _sync_job { };
+
+	Answer _start_sync(Request::User const &);
+	void   _update_sync();
+
+	uint64_t         _manager_value(char const *attr, uint64_t default_value);
+	Request::Message _timeout_message();
 
 	void _update_timer()
 	{
 		bool const job = _format_job.constructed() || _use_job.constructed()
-		              || !_storage_chosen;
+		              || _sync_job.constructed() || !_storage_chosen;
 		_timer.trigger_periodic(job ? TICK_MS*1000 : 0);
 	}
 
@@ -217,6 +247,7 @@ struct Chacheli::Main : Action, Managed_option::Children
 	{
 		_update_format(state, false);
 		_update_use(state, false);
+		_download.apply_runtime_state(state);
 	}
 
 	Vfs::Handler<Main> _state_handler {
@@ -233,13 +264,32 @@ struct Chacheli::Main : Action, Managed_option::Children
 		if (request.action == "use")
 			return _start_use(request.partition, true);
 
+		if (request.action == "sync")
+			return _start_sync(request.user);
+
 		return { State::FAILED, { "unknown action: ", request.action } };
 	}
 
 	/**
 	 * Managed_option::Children interface
 	 */
-	void gen_children(Generator &) const override { }
+	void gen_children(Generator &g) const override
+	{
+		/* as in Sculpt, ram_fs is a storage for the depot: downloads run on it */
+		bool const storage_ready = !_use_job.constructed();
+
+		_download.gen_children(g, storage_ready);
+	}
+
+	/**
+	 * Download::Action interface
+	 */
+	void download_changed() override
+	{
+		_managed.update();
+		_update_sync();
+		_update_timer();
+	}
 
 	Main(Env &env) : _env(env)
 	{
@@ -389,8 +439,8 @@ Chacheli::Storage::Name Chacheli::Main::_adopted_storage()
 
 
 /**
- * Highest version of a format or prepare child in the option and the
- * state report
+ * Highest version of a format, prepare or fs_tool child in the option and
+ * the state report
  *
  * A new child must have a higher one, also after a restart of Chacheli:
  * an exited child the runtime did not remove yet must never be taken for
@@ -410,7 +460,7 @@ unsigned Chacheli::Main::_last_version()
 					Name const name = child.attribute_value("name", Name());
 					size_t const len = strlen(name.string()), suffix = strlen(".format");
 					if ((len > suffix && !strcmp(name.string() + len - suffix, ".format"))
-					 || name == "prepare")
+					 || name == "prepare" || name == "fs_tool")
 						last = max(last, child.attribute_value("version", 0u)); }); });
 		}
 		catch (...) { }
@@ -460,6 +510,8 @@ void Chacheli::Main::_handle_timer()
 	_state_handler.with_node([&] (Node const &state) {
 		_update_format(state, true);
 		_update_use(state, true); });
+
+	_update_sync();
 	_update_timer();
 }
 
@@ -595,7 +647,7 @@ void Chacheli::Main::_end_use(bool ok)
 
 	_storage.end_use(job.partition, ok);
 
-	/* the further children ('Children') may need the storage */
+	/* the children of the downloads need the storage */
 	_managed.update();
 
 	if (!job.requested)
@@ -714,6 +766,109 @@ Chacheli::Request::Message Chacheli::Main::_fail_reason(Format_job const &job)
 		line = end + 1;
 	}
 	return reason;
+}
+
+
+/**
+ * Download the index of depot user 'user' anew
+ */
+Chacheli::Request::Answer Chacheli::Main::_start_sync(Request::User const &user)
+{
+	if (!user.valid())
+		return { State::FAILED, "sync needs a user" };
+
+	bool valid = (user.string()[0] != '.');
+	for (char const *s = user.string(); *s; s++)
+		if (*s == '/')
+			valid = false;
+	if (!valid)
+		return { State::FAILED, { "invalid user: ", user } };
+
+	uint64_t const timeout_s = _manager_value("download_timeout_s", DEFAULT_SYNC_S);
+
+	Download::Path const path { user, "/index/", _sculpt_version };
+
+	_download.update_index(path);
+
+	/* constructed after 'update_index', whose notification finds no job */
+	_sync_job.construct(Sync_job {
+		.user     = user,
+		.path     = path,
+		.deadline = _timer.elapsed_ms() + max(timeout_s, uint64_t(1))*1000 });
+
+	_update_timer();
+
+	return { State::RUNNING, { "syncing ", user } };
+}
+
+
+void Chacheli::Main::_update_sync()
+{
+	if (!_sync_job.constructed())
+		return;
+
+	using Result = Download::Result;
+
+	Sync_job const job = *_sync_job;
+
+	Download::State state { };
+	Result const result = _download.index_result(job.path, state);
+
+	bool const fs_tool_hung = (result == Result::RUNNING)
+	                       && _download.fs_tool_timed_out();
+	bool const timed_out    = (result == Result::RUNNING)
+	                       && (_timer.elapsed_ms() >= job.deadline);
+
+	if (result == Result::RUNNING && !timed_out && !fs_tool_hung)
+		return;
+
+	_sync_job.destruct();
+	_update_timer();
+
+	if (fs_tool_hung || timed_out) {
+
+		Request::Message const message =
+			fs_tool_hung ? Request::Message("file operation timed out (fs_tool)")
+			             : _timeout_message();
+		_download.abort();
+		warning("sync: ", job.path, ": ", message);
+		_requests.finish({ State::FAILED, message });
+		return;
+	}
+
+	_download.release();
+
+	if (result == Result::DONE) {
+		log("sync: ", job.path, " done");
+		_requests.finish({ State::DONE, { "synced ", job.user } });
+		return;
+	}
+
+	Request::Message const message = Download::failure_message(state);
+	warning("sync: ", job.path, ": ", message);
+	_requests.finish({ State::FAILED, message });
+}
+
+
+Genode::uint64_t Chacheli::Main::_manager_value(char const *attr, uint64_t value)
+{
+	_manager_handler.with_node([&] (Node const &manager) {
+		value = manager.attribute_value(attr, value); });
+	return value;
+}
+
+
+/**
+ * Message for a download that timed out: why the update child did not run,
+ * if it did not
+ */
+Chacheli::Request::Message Chacheli::Main::_timeout_message()
+{
+	if (!_download.network_ready())
+		return "download timed out (no network)";
+	if (_use_job.constructed())
+		return "download timed out (storage switch in progress)";
+	return "download timed out";
 }
 
 

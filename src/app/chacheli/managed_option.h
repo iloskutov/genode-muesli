@@ -52,7 +52,8 @@
  * child of the same name is never taken for the new one; the first is
  * above the highest one found at the start (a restarted Chacheli).
  *
- * Further children come from 'Children'.
+ * The children of the downloads (update, depot_rw, public_rw, fs_tool,
+ * 'download.h') come from 'Children'.
  *
  * Rule for further children: '_write' generates every child from the
  * state kept here or from 'Children', the file is never appended to or
