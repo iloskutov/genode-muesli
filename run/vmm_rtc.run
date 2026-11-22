@@ -12,8 +12,7 @@ source [genode_dir]/repos/muesli/run/vmm_guest.inc
 
 set test rtc
 
-build { core init lib/ld timer lib/libc lib/libm lib/vfs server/log_terminal
-        driver/rtc/dummy }
+build [concat {core init lib/ld timer server/log_terminal driver/rtc/dummy} [vmm_libs]]
 
 create_boot_directory
 vmm_guest_import

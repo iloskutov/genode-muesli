@@ -72,13 +72,24 @@ void guest_exception(u64 esr, u64 elr, u64 far)
 	for (;;) __asm__ volatile ("wfi");
 }
 
+static u64 counter(void)
+{
+	u64 v;
+	__asm__ volatile ("isb; mrs %0, cntvct_el0" : "=r"(v));
+	return v;
+}
+
+static u64 counter_freq(void)
+{
+	u64 v;
+	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(v));
+	return v;
+}
+
 void delay_ms(unsigned ms)
 {
-	u64 freq, start, now;
-	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(freq));
-	__asm__ volatile ("isb; mrs %0, cntvct_el0" : "=r"(start));
-	do { __asm__ volatile ("isb; mrs %0, cntvct_el0" : "=r"(now)); }
-	while (now - start < freq / 1000 * ms);
+	u64 const end = counter() + counter_freq() / 1000 * ms;
+	while (counter() < end) ;
 }
 
 void psci_system_off(void)
@@ -275,7 +286,9 @@ long virtq_send(struct virtio_dev *d, struct virtq *q, unsigned index,
 	barrier();
 	wr32(d->base + QUEUE_NOTIFY, index);
 
-	for (unsigned long spin = 0; spin < 100000000UL; spin++) {
+	/* up to 2 min: the first command may wait for the device's start */
+	u64 const deadline = counter() + counter_freq() * 120;
+	while (counter() < deadline) {
 		barrier();
 		if (*(volatile u16 *)&q->used.idx != q->last_used) {
 			u32 len = q->used.ring[q->last_used % QUEUE_SIZE].len;

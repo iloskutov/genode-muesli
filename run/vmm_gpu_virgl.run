@@ -1,0 +1,100 @@
+#
+# The VMM of goa-packages runs the bare-metal guest 'gpu_virgl': the 3D
+# commands of virtio-gpu, rendered by virglrenderer on Mesa's softpipe in the
+# VMM, clear a render target, the guest reads it back, and shows it as the
+# scanout through the VMM's GUI session, nitpicker, and the virtio
+# framebuffer of Qemu's virt machine; tool/vm_guest_screen checks the colour
+# there through Qemu's QMP socket. The same image on Qemu (virgl on the
+# PC's GL): tool/vm_guest_qemu gpu_virgl
+#
+#   cd build/arm_v8a && make run/vmm_gpu_virgl KERNEL=hw BOARD=virt_qemu_arm_v8a
+#
+# QEMU_DISPLAY=gtk (or sdl) shows the screen in a window.
+#
+
+assert {[have_spec arm_v8a]}
+assert {[have_include power_on/qemu]}
+
+source [genode_dir]/repos/muesli/run/vmm_guest.inc
+
+set test gpu_virgl
+
+build [concat {core init lib/ld timer server/log_terminal driver/platform driver/virtdev_rom driver/framebuffer/virtio server/nitpicker} [vmm_libs]]
+
+create_boot_directory
+vmm_guest_import
+
+install_config [string cat {
+config
++ parent-provides} [vmm_guest_parent_provides] {
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start log_terminal | ram: 2M
+  + provides | + service Terminal
+  + route | + any-service | + parent
+
++ start virtdev_rom | ram: 640K
+  + provides | + service ROM
+  + route | + any-service | + parent
+
++ start platform | ram: 2M | managing_system: yes
+  + provides
+    + service Platform
+    + service Dma
+  + config
+    + policy | label_prefix: virtio_fb | info: yes | + device gpu0
+  + route
+    + service ROM | label: devices | + child virtdev_rom
+    + any-service | + parent
+
++ start nitpicker | caps: 200 | ram: 4M
+  + provides
+    + service Gui
+    + service Capture
+    + service Event
+  + config
+    + capture
+    + background | color: #000000
+    + domain default | layer: 1 | content: client | label: no
+    + default-policy | domain: default
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+
++ start virtio_fb | caps: 120 | ram: 50M
+  + binary virtio_mmio_fb
+  + route
+    + service Platform | + child platform
+    + service Dma      | + child platform
+    + service Capture  | + child nitpicker
+    + service Timer    | + child timer
+    + any-service      | + parent
+} [vmm_guest_start $test {
+    + virtio_device gpu0 | type: gpu | virgl: yes | width: 640 | height: 480} {
+    + service Gui      | + child nitpicker} {} 1200M] {
+-}]
+
+vmm_guest_build $test
+build_boot_image [list {*}[build_artifacts] vm_guest_$test]
+
+set display none
+if {[info exists ::env(QEMU_DISPLAY)]} { set display $::env(QEMU_DISPLAY) }
+set qmp_socket var/run/vmm_gpu_virgl.qmp
+file delete -force $qmp_socket
+append qemu_args " -nographic -display $display"
+append qemu_args " -qmp unix:$qmp_socket,server=on,wait=off"
+
+run_genode_until {vm_guest gpu_virgl: shown} 300
+set seen $output
+after 1000
+set screen [catch { exec [genode_dir]/repos/muesli/tool/vm_guest_screen $qmp_socket --color ff0080 } screen_out]
+puts $screen_out
+vmm_guest_check $test 60 $seen
+if {$screen != 0} {
+	puts stderr "Error: the screen does not show the cleared colour"
+	exit 1 }

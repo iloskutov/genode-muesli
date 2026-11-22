@@ -31,10 +31,7 @@ foreach file { Image waydroid-vm-image-waydroid-vm-arm64.rootfs.ext4 } {
 		puts stderr "Error: no $deploy/$file (WAYDROID_DEPLOY)"
 		exit 1 } }
 
-build {
-	core init lib/ld timer lib/libc lib/libm lib/vfs server/log_terminal
-	driver/rtc/dummy server/nic_router server/vfs_block lib/vfs_jitterentropy
-}
+build [concat {core init lib/ld timer server/log_terminal driver/rtc/dummy server/nic_router server/vfs_block} [vmm_libs]]
 
 create_boot_directory
 vmm_guest_import
@@ -78,7 +75,7 @@ config
     + service Timer | + child timer
     + any-service   | + parent
 
-+ start vmm | caps: 400 | ram: } [expr {[regsub {M$} $vm_ram ""] + 96}]M {
++ start vmm | caps: 1000 | ram: } [expr {[regsub {M$} $vm_ram ""] + 96}]M {
   + config | kernel_rom: linux | ram_size: } $vm_ram { | cpu_count: } $vm_cpus {
   |          cpu_type: arm,cortex-a53 | gic_version: 3 | rtc: yes
   |          bootargs: root=/dev/vda ro console=ttyAMA0

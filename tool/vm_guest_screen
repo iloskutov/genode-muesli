@@ -7,14 +7,33 @@
 # SPDX-License-Identifier: MIT
 #
 #   vm_guest_screen <QMP socket> [<x> <y>]
+#   vm_guest_screen <QMP socket> --color <RRGGBB>
 #
 # The pattern of src/test/vm_guest/gpu_2d.c, its origin at x, y of the
 # screen (default 0 0): the background and the centres of the four squares.
-# Prints "vm_guest_screen: PASS" or the pixels that differ, exit status 0 on
-# PASS.
+# With --color, five pixels of the top left 320x200 are of that colour
+# (+-1 per channel), the clear of gpu_virgl. Prints "vm_guest_screen: PASS"
+# or the pixels that differ, exit status 0 on PASS.
 #
 
-qmp=${1:?usage: vm_guest_screen <QMP socket> [<x> <y>]}
+qmp=${1:?usage: vm_guest_screen <QMP socket> [<x> <y> | --color <RRGGBB>]}
+
+if [ "${2:-}" = --color ]; then
+	want=${3:?no colour}
+	failed=""
+	for xy in "10 10" "160 100" "300 10" "10 190" "300 190"; do
+		got=$("$(dirname "$0")/mueslios_qmp" "$qmp" pixel $xy)
+		if ! [[ "$got" =~ ^[0-9a-f]{6}$ ]]; then failed="$failed ($xy) '$got';"; continue; fi
+		for i in 0 2 4; do
+			d=$(( 16#${got:$i:2} - 16#${want:$i:2} ))
+			if [ $d -lt -1 ] || [ $d -gt 1 ]; then failed="$failed ($xy) $got;"; break; fi
+		done
+	done
+	if [ -z "$failed" ]; then echo "vm_guest_screen: PASS"; exit 0; fi
+	echo "vm_guest_screen: FAIL$failed"
+	exit 1
+fi
+
 ox=${2:-0}; oy=${3:-0}
 pixel() { "$(dirname "$0")/mueslios_qmp" "$qmp" pixel $((ox + $1)) $((oy + $2)); }
 

@@ -24,7 +24,16 @@ DEVICES = {
 	'smoke':  ['-device', 'virtio-serial-device'],
 	'gpu_2d': ['-device', 'virtio-gpu-device'],
 	'rtc':    [],
+	'gpu_virgl': ['-device', 'virtio-gpu-gl-device'],
 }
+
+# Qemu's virgl renders with the host's GL, through a GL display
+GL_DISPLAY = { 'gpu_virgl': 'egl-headless' }
+
+# the screen check of a test, after 'vm_guest <test>: shown' (Qemu cannot
+# take a screenshot of a GL scanout of egl-headless: gpu_virgl checks the
+# read-back of its render target only)
+SCREEN = { 'gpu_2d': [] }
 
 tool_dir  = os.path.dirname(os.path.realpath(__file__))
 genode    = os.path.realpath(os.path.join(tool_dir, '..', '..', '..'))
@@ -46,7 +55,7 @@ def main(args):
 	machine = ['-M', 'virt,gic-version=3', '-cpu', 'cortex-a53']
 	if '--kvm' in opts:
 		machine = ['-M', 'virt,gic-version=3,accel=kvm', '-cpu', 'host']
-	display = 'none'
+	display = GL_DISPLAY.get(test, 'none')
 	if '--display' in opts:
 		display = opts[opts.index('--display') + 1]
 
@@ -64,9 +73,10 @@ def main(args):
 		print(line, flush=True)
 		if line == 'vm_guest ' + test + ': PASS':
 			passed = True
-		if line == 'vm_guest ' + test + ': shown':
+		if line == 'vm_guest ' + test + ': shown' and test in SCREEN:
 			time.sleep(1)
-			screen = subprocess.run([os.path.join(tool_dir, 'vm_guest_screen'), qmp]).returncode
+			screen = subprocess.run([os.path.join(tool_dir, 'vm_guest_screen'), qmp,
+			                         *SCREEN.get(test, [])]).returncode
 		if line == 'vm_guest: done' or time.time() > deadline:
 			break
 	qemu.terminate()

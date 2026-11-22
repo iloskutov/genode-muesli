@@ -113,7 +113,7 @@ struct buf { void *addr; u32 len; u32 flags; };
 
 /*
  * Send one chain of 'n' buffers on queue 'index' and wait for the device
- * to use it, returns the used length or -1 on a timeout
+ * to use it (up to 2 min), returns the used length or -1 on a timeout
  */
 long virtq_send(struct virtio_dev *, struct virtq *, unsigned index,
                 struct buf const *bufs, unsigned n);

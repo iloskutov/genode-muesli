@@ -17,11 +17,7 @@ source [genode_dir]/repos/muesli/run/vmm_guest.inc
 
 set test gpu_2d
 
-build {
-	core init lib/ld timer lib/libc lib/libm lib/vfs server/log_terminal
-	driver/platform driver/virtdev_rom driver/framebuffer/virtio
-	server/nitpicker
-}
+build [concat {core init lib/ld timer server/log_terminal driver/platform driver/virtdev_rom driver/framebuffer/virtio server/nitpicker} [vmm_libs]]
 
 create_boot_directory
 vmm_guest_import
