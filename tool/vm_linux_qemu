@@ -1,0 +1,31 @@
+#!/bin/bash
+#
+# \brief  Boot the Linux guest of the Waydroid VM on Qemu with virtio-mmio
+# \author Ivan Loskutov
+# \date   2026-11-18
+#
+# SPDX-License-Identifier: MIT
+#
+#   vm_linux_qemu [--tcg] [<qemu args> ...]
+#
+# The reference for run/vmm_linux: the same kernel, the read-only rootfs and
+# the devices the VMM gives the guest (virtio-mmio version 2, PL011, PL031),
+# with KVM and the host's CPU, or with --tcg on an emulated neoverse-n1
+# (Armv8.2, as in the run script). WAYDROID_DEPLOY names the image directory
+# of the Yocto build, VM_RAM and VM_CPUS the guest's RAM and CPUs.
+#
+
+genode=$(realpath "$(dirname "$0")/../../..")
+deploy=${WAYDROID_DEPLOY:-$genode/../waydroid_linux/build/tmp/deploy/images/waydroid-vm-arm64}
+
+machine=(-M virt,gic-version=3,accel=kvm -cpu host)
+if [ "${1:-}" = --tcg ]; then machine=(-M virt,gic-version=3 -cpu neoverse-n1); shift; fi
+
+exec qemu-system-aarch64 "${machine[@]}" -smp "${VM_CPUS:-1}" -m "${VM_RAM:-512M}" \
+	-nographic -display none -monitor none -serial stdio \
+	-global virtio-mmio.force-legacy=false \
+	-kernel "$deploy/Image" -append "root=/dev/vda ro console=ttyAMA0" \
+	-drive "file=$deploy/waydroid-vm-image-waydroid-vm-arm64.rootfs.ext4,if=none,id=vda,format=raw,readonly=on" \
+	-device virtio-blk-device,drive=vda \
+	-netdev user,id=eth0 -device virtio-net-device,netdev=eth0 \
+	"$@"
