@@ -53,6 +53,25 @@
 #   uninstall_public  its downloaded copy left /data/public (an install
 #                  downloads it anew)
 #
+# With the QMP socket too, the phone's pkgs of the test depot (depot users
+# 'iloskutov_pixel7' and 'genodelabs' with the test key):
+#
+#   phone_depot    lf depot add of both users, lf depot sync iloskutov_pixel7
+#   telephony      lf depot install of telephony: it runs
+#   faenschterli   lf depot install of the shell: refused without --yes
+#                  (the permission of event -> gui), it runs with it
+#   apps           lf depot install of phone and glmark2_26: "in the
+#                  launcher", both in /model/catalog
+#
+# No install names a route: the rules of lf choose them all.
+#   launcher       unlocked, the tiles of both apps are on the panel
+#   app_start      a tap on Phone: /model/option/apps has it, it runs
+#   glmark2        home, a tap on glmark2: it logs a scene's FPS
+#   lvgl_quiet     /report/log has no line of LVGL's performance monitor
+#                  (off unless a component's config enables it)
+#   app_uninstall  lf depot uninstall phone: gone from the catalog and from
+#                  /model/option/apps
+#
 # The host's adb must hold the key that the image trusts (the run script
 # installs ~/.android/adbkey.pub as the boot module adb_keys).
 #
@@ -271,6 +290,134 @@ if ! grep -q "tar.xz" <<< "$public"; then
 	pass uninstall_public
 else
 	fail uninstall_public "'$public'"
+fi
+
+[ -n "$qmp" ] || exit $failures
+
+#
+# The phone's pkgs
+#
+
+# wait up to <secs> s until 'lf components' names <child> as running
+running()
+{
+	local i
+	for ((i = 0; i < $2; i++)); do
+		dev shell lf components 2>/dev/null | grep -qE "^$1 +running" && return 0
+		sleep 1
+	done
+	return 1
+}
+
+# wait up to <secs> s until <file> of the device has a line matching <re>
+has_line()
+{
+	local i
+	for ((i = 0; i < $3; i++)); do
+		dev shell cat "$1" 2>/dev/null | grep -qE "$2" && return 0
+		sleep 1
+	done
+	return 1
+}
+
+ok=yes
+for u in iloskutov_pixel7 genodelabs; do
+	out=$(dev shell lf depot add $u http://10.0.2.2:8580 --pubkey /data/mueslitest.pubkey 2>&1) || ok="$ok, add $u: '$out'"
+done
+out=$(secs=180 dev shell lf depot sync iloskutov_pixel7 2>&1)
+if [ "$ok" = yes ] && grep -q "synced iloskutov_pixel7" <<< "$out"; then
+	pass phone_depot
+else
+	fail phone_depot "$ok, '$out'"
+fi
+
+out=$(secs=300 dev shell lf depot install iloskutov_pixel7/pkg/telephony 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q "installed telephony" <<< "$out" && running telephony 30; then
+	pass telephony
+else
+	fail telephony "exit $rc, '$out'"
+fi
+
+refused=$(secs=300 dev shell lf depot install iloskutov_pixel7/pkg/faenschterli 2>&1); rc_refused=$?
+out=$(secs=300 dev shell lf depot install iloskutov_pixel7/pkg/faenschterli --yes 2>&1); rc=$?
+if [ $rc_refused -ne 0 ] && grep -q "needs the permission of event -> gui" <<< "$refused" &&
+   [ $rc -eq 0 ] && grep -q "installed faenschterli" <<< "$out" && running faenschterli 30; then
+	pass faenschterli
+else
+	fail faenschterli "exit $rc_refused/$rc, '$refused', '$out'"
+fi
+
+out=$(secs=300 dev shell lf depot install iloskutov_pixel7/pkg/phone 2>&1); rc=$?
+out2=$(secs=600 dev shell lf depot install iloskutov_pixel7/pkg/glmark2_26 2>&1); rc2=$?
+catalog=$(dev shell cat /model/catalog 2>&1)
+if [ $rc -eq 0 ] && [ $rc2 -eq 0 ] &&
+   grep -q "installed phone in the launcher" <<< "$out" &&
+   grep -q "installed glmark2_26 in the launcher" <<< "$out2" &&
+   grep -q "^+ app phone " <<< "$catalog" && grep -q "^+ app glmark2_26 " <<< "$catalog"; then
+	pass apps
+else
+	fail apps "exit $rc/$rc2, '$out', '$out2'"
+fi
+
+# the tiles: the colours of the apps' 'app' files, left of the initial
+# lock_key left the panel off: the power key switches it on, then the PIN
+phone_tile=$("$qmp_tool" "$qmp" pixel 100 286)
+"$qmp_tool" "$qmp" key f12
+sleep 1
+"$qmp_tool" "$qmp" tap 112 443  267 443  424 443  112 542  424 740
+if lock_state no 10; then
+	sleep 3
+	phone_tile=$("$qmp_tool" "$qmp" pixel 100 286)
+	glmark2_tile=$("$qmp_tool" "$qmp" pixel 355 286)
+fi
+if [ "$phone_tile" = 43a047 ] && [ "${glmark2_tile:-}" = 8e24aa ]; then
+	pass launcher
+else
+	fail launcher "tiles $phone_tile ${glmark2_tile:-}"
+	echo "INFO   lock: $(dev shell lf lock 2>&1), $(dev shell cat /report/lock/state 2>&1 | tr '\n' ' '), log: $(dev shell lf log -n 60 2>&1 | grep -E '\[lock|PIN' | tr '\n' ' ')"
+	shot=$(dirname "$qmp")/mueslios_launcher.png
+	"$qmp_tool" "$qmp" screendump "$(realpath "$shot")" 2>/dev/null &&
+		echo "INFO   screenshot $shot"
+fi
+
+"$qmp_tool" "$qmp" tap 141 286
+if has_line /model/option/apps "^\+ child phone " 20 && running phone 30; then
+	pass app_start
+else
+	fail app_start "'$(dev shell cat /model/option/apps 2>&1)'"
+fi
+
+"$qmp_tool" "$qmp" tap 81 1144
+sleep 2
+"$qmp_tool" "$qmp" tap 398 286
+log=$(mktemp)
+found=no
+for ((i = 0; i < 24; i++)); do
+	sleep 5
+	timeout 60 adb -s "$addr" pull /report/log "$log" > /dev/null 2>&1 || continue
+	if grep -aq "\[glmark2_26 -> glmark2\] .*FPS: [0-9]" "$log"; then found=yes; break; fi
+done
+if [ $found = yes ]; then
+	pass glmark2
+	grep -a "\[glmark2_26 -> glmark2\] .*FPS:" "$log" | head -3 | sed 's/^/INFO   /'
+else
+	fail glmark2 "no FPS line"
+fi
+if [ -s "$log" ] && ! grep -aq "lvgl: sysmon" "$log"; then
+	pass lvgl_quiet
+else
+	fail lvgl_quiet "$(grep -ac "lvgl: sysmon" "$log" 2>/dev/null) sysmon lines"
+fi
+rm -f "$log"
+
+out=$(secs=120 dev shell lf depot uninstall phone 2>&1); rc=$?
+catalog=$(dev shell cat /model/catalog 2>&1)
+option=$(dev shell cat /model/option/apps 2>&1)
+if [ $rc -eq 0 ] && grep -q "uninstalled phone" <<< "$out" &&
+   ! grep -q "^+ app phone " <<< "$catalog" && ! grep -q "^+ child phone " <<< "$option"; then
+	pass app_uninstall
+else
+	fail app_uninstall "exit $rc, '$out'"
 fi
 
 exit $failures

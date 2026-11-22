@@ -34,6 +34,12 @@ option
     + dma      | + child platform
     + uplink   | + child network | label: nic
     + rom      | + parent
++ child rtc | binary: dummy_rtc | ram: 1M | caps: 100 | priority: driver
+  . the wall clock (no driver for Qemu's pl031 yet): a fixed start time
+  + provides | + rtc
+  + config | year: 2026 | month: 11 | day: 15 | hour: 12 | minute: 0 | second: 0
+  + connect | + rom | + parent
+
 + child fb | binary: virtio_mmio_fb | ram: 50M | caps: 150 | priority: driver
   . the panel: Qemu's virtio-gpu, its size set by run/mueslios_qemu
   + connect

@@ -16,7 +16,14 @@
 #             ('<version>-v2', a copy of the pkg, src and bin archive, not
 #             in the index; for the uninstall check of two versions),
 #             published
-#             (tool/depot/publish) into build/arm_v8a/var/mueslios_depot/public
+#             (tool/depot/publish) into build/arm_v8a/var/mueslios_depot/public;
+#             the pkgs of the phone (the projects of 'goa_pkgs' of
+#             ../goa-packages, exported into <genode>/depot by 'goa export'
+#             beforehand) under their depot user 'iloskutov_pixel7' with an
+#             index of them, and the 'genodelabs' archives they list, all
+#             signed with the same throwaway key: the guest adds these users
+#             with the test key (the archives are those to be published, only
+#             the signatures differ)
 #   serve     python3 http.server on 127.0.0.1:8580 over that public dir
 #             (http://10.0.2.2:8580 in the Qemu guest), pid file
 #   stop      kill the server
@@ -53,6 +60,12 @@ die() { echo "mueslios_depot: $*" >&2; exit 1; }
 [ -n "$version" ] || die "no sculpt_version in repos/gems/run/sculpt.run"
 
 pkgs="muesli_hello muesli_fs muesli_bundle"
+
+goa_dir=$(realpath "$genode_dir/../goa-packages")
+goa_user=iloskutov_pixel7
+goa_pkgs="faenschterli telephony phone messages contacts glmark2_26"
+
+goa_version() { cat "$goa_dir/$1/version"; }
 
 pkg_version() { cut -d' ' -f1 "$genode_dir/repos/muesli/recipes/pkg/${1:-muesli_hello}/hash"; }
 
@@ -142,23 +155,61 @@ cmd_build()
 	-
 	EOF
 
+	# the pkgs of the phone, exported by Goa
+	local goa_pkg goa_paths=""
+	for goa_pkg in $goa_pkgs; do
+		local path=$goa_user/pkg/$goa_pkg/$(goa_version $goa_pkg)
+		[ -d "$depot_dir/$path" ] ||
+			die "missing $depot_dir/$path, run 'goa export -C $goa_pkg' in $goa_dir"
+		goa_paths="$goa_paths $path"
+	done
+	mkdir -p "$depot_dir/$goa_user/index"
+	{
+		echo "index"
+		echo "+ supports | arch: arm_v8a"
+		echo
+		echo "+ index Phone"
+		for path in $goa_paths; do
+			echo "  + pkg | path: $path | info: $(head -1 "$depot_dir/$path/README")"
+		done
+		echo "-"
+	} > "$depot_dir/$goa_user/index/$version"
+
 	#
 	# The depot tools look up '<user>/pubkey' only in the 'sculpt/depot'
-	# dirs of the repositories, so the depot user is added as an extra
-	# repository that is generated here and never committed.
+	# dirs of the repositories, so the depot users are added as an extra
+	# repository that is generated here and never committed. It comes
+	# first, so that its test key signs the archives of 'iloskutov_pixel7'
+	# and 'genodelabs' too, not the keys of the tree.
 	#
 	local rep_dir=$var_dir/rep
 	mkdir -p "$rep_dir/sculpt/depot"
 	ln -sfn "$depot_dir/$user" "$rep_dir/sculpt/depot/$user"
+	local test_user
+	for test_user in $goa_user genodelabs; do
+		rm -rf "$rep_dir/sculpt/depot/$test_user"
+		mkdir -p "$rep_dir/sculpt/depot/$test_user"
+		cp "$pubkey" "$rep_dir/sculpt/depot/$test_user/pubkey"
+		echo "$guest_url" > "$rep_dir/sculpt/depot/$test_user/download"
+	done
 	local repositories
-	repositories="$(find "$genode_dir/repos" -follow -mindepth 1 -maxdepth 1 -type d | tr '\n' ' ')$rep_dir"
+	repositories="$rep_dir $(find "$genode_dir/repos" -follow -mindepth 1 -maxdepth 1 -type d | tr '\n' ' ')"
+
+	#
+	# The versions of the phone's archives stay the same while they are
+	# reviewed (re-exported in place), the publish tool keeps an archive
+	# that is published already: so their published archives go first.
+	#
+	rm -rf "$public_dir/$goa_user" "$public_dir/genodelabs"
 
 	cmd_untamper
 	make -C "$genode_dir" -f tool/depot/publish XZ_THREADS=0 \
 	     PUBLIC_DIR="$public_dir" REPOSITORIES="$repositories" \
 	     $(for pkg in $pkgs; do echo "$user/pkg/arm_v8a/$pkg/$(pkg_version $pkg)"; done) \
 	     "$user/pkg/arm_v8a/muesli_hello/$(second_version)" \
-	     "$user/index/$version"
+	     "$user/index/$version" \
+	     $(for path in $goa_paths; do echo "${path/\/pkg\//\/pkg\/arm_v8a\/}"; done) \
+	     "$goa_user/index/$version"
 
 	# the signing ran through a gpg-agent of the private GNUPGHOME
 	gpgconf --kill gpg-agent

@@ -3,5 +3,6 @@ deploy
 + option muesli     | required: yes
 + option muesli_gui | required: yes
 + option managed    | required: yes
++ option apps
 + option adb_tcp
 -

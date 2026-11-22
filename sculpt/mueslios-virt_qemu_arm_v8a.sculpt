@@ -18,7 +18,7 @@ build: app/tcp_adb app/loeffeli app/chacheli
 
 # drivers of the board option
 build: driver/platform driver/virtdev_rom driver/nic/virtio
-build: driver/framebuffer/virtio driver/input/virtio
+build: driver/framebuffer/virtio driver/input/virtio driver/rtc/dummy
 
 # the lock screen of the GUI base (option muesli_gui)
 build: app/lock

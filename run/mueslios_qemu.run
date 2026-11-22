@@ -101,7 +101,9 @@ append qemu_args " -device virtio-net-device,bus=virtio-mmio-bus.4,netdev=net1"
 
 set depot_tool   [genode_dir]/repos/muesli/tool/mueslios_depot
 set depot_public [genode_dir]/build/arm_v8a/var/mueslios_depot/public/mueslitest
-if {![file exists $depot_public/index/[sculpt_version].xz.sig]} {
+set phone_public [genode_dir]/build/arm_v8a/var/mueslios_depot/public/iloskutov_pixel7
+if {![file exists $depot_public/index/[sculpt_version].xz.sig] ||
+    ![file exists $phone_public/index/[sculpt_version].xz.sig]} {
 	exec $depot_tool build >@ stdout 2>@ stderr }
 
 rename exit exit_keeping_depot_server
@@ -119,7 +121,7 @@ if {[info exists ::env(CHECK)] && $::env(CHECK) == "no"} {
 spawn [genode_dir]/repos/muesli/tool/mueslios_check --qmp $qmp_socket 127.0.0.1:6555 \
       [genode_dir]/build/arm_v8a/var/mueslios_depot/mueslitest.pubkey
 set check_spawn_id $spawn_id
-set timeout 300
+set timeout 600
 expect {
 	-i $check_spawn_id  -re {.+} { exp_continue }
 	-i [output_spawn_id] -re {.+} { exp_continue }

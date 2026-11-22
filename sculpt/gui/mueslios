@@ -14,4 +14,11 @@ config | focus: rom
 + default-policy              | domain: desktop
 
 + global-key KEY_POWER | label: lock -> keys
+
+. the volume keys to the shell, F6/F7 to the modem stub of telephony
+. (the pkgs installed under their names)
++ global-key KEY_VOLUMEUP   | label: faenschterli -> faenschterli -> keys
++ global-key KEY_VOLUMEDOWN | label: faenschterli -> faenschterli -> keys
++ global-key KEY_F6         | label: telephony -> input
++ global-key KEY_F7         | label: telephony -> input
 -
