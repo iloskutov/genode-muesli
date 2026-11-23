@@ -22,24 +22,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static uint32_t crc_table[256];
-
-static void crc_init()
-{
-	for (uint32_t i = 0; i < 256; i++) {
-		uint32_t c = i;
-		for (int k = 0; k < 8; k++)
-			c = (c & 1) ? (0xedb88320u ^ (c >> 1)) : (c >> 1);
-		crc_table[i] = c;
-	}
-}
-
-static uint32_t crc_update(uint32_t crc, unsigned char const *p, size_t n)
-{
-	for (size_t i = 0; i < n; i++)
-		crc = crc_table[(crc ^ p[i]) & 0xff] ^ (crc >> 8);
-	return crc;
-}
+/* MüesliOS includes */
+#include <mueslios/crc.h>
 
 enum { SMALL = 4096, LARGE = 1024*1024 };
 
@@ -56,15 +40,14 @@ static Read read_file(char const *path, size_t piece)
 	if (fd < 0)
 		return { false, 0, 0 };
 
-	Read r { true, 0, 0xffffffffu };
+	Read r { true, 0, 0 };
 	for (;;) {
 		ssize_t const n = read(fd, buffer, piece);
 		if (n < 0) { r.ok = false; break; }
 		if (n == 0) break;
-		r.crc   = crc_update(r.crc, buffer, (size_t)n);
+		r.crc   = Mueslios::Crc::crc32(buffer, (size_t)n, r.crc);
 		r.size += (unsigned long long)n;
 	}
-	r.crc ^= 0xffffffffu;
 	close(fd);
 	return r;
 }
@@ -133,7 +116,6 @@ static void walk(char const *dir_path)
 
 int main(int, char **)
 {
-	crc_init();
 	buffer = (unsigned char *)malloc(LARGE);
 
 	walk("/");
