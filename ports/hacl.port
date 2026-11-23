@@ -1,6 +1,8 @@
 LICENSE   := MIT
 VERSION   := f557259
-DOWNLOADS := Hacl_Hash_MD5.c.file Hacl_Hash_MD5.h.file Hacl_Bignum.c.file \
+DOWNLOADS := Hacl_Hash_MD5.c.file Hacl_Hash_MD5.h.file \
+             Hacl_Hash_SHA2.c.file Hacl_Hash_SHA2.h.file \
+             internal_Hacl_Hash_SHA2.h.file Hacl_Bignum.c.file \
              Hacl_Bignum.h.file Hacl_Bignum32.c.file Hacl_Bignum32.h.file \
              Hacl_IntTypes_Intrinsics.h.file Hacl_Krmllib.h.file \
              Hacl_Streaming_Types.h.file lib_intrinsics.h.file \
@@ -19,7 +21,7 @@ DOWNLOADS := Hacl_Hash_MD5.c.file Hacl_Hash_MD5.h.file Hacl_Bignum.c.file \
 
 #
 # The C code generated from the verified sources (dist/gcc-compatible) and
-# the headers of KaRaMeL it needs: MD5 and the bignum arithmetic
+# the headers of KaRaMeL it needs: MD5, SHA-256 and the bignum arithmetic
 #
 HACL_URL = https://raw.githubusercontent.com/hacl-star/hacl-star/f557259007db9933442dde10aa995c1b00bd3446/dist
 
@@ -30,6 +32,18 @@ NAME(Hacl_Hash_MD5.c) := src/lib/hacl/Hacl_Hash_MD5.c
  URL(Hacl_Hash_MD5.h) := $(HACL_URL)/gcc-compatible/Hacl_Hash_MD5.h
 NAME(Hacl_Hash_MD5.h) := src/lib/hacl/Hacl_Hash_MD5.h
  SHA(Hacl_Hash_MD5.h) := 28c9f19569978072833605bc42200b2ab1071525b8efea61be9141f1cbcc8338
+
+ URL(Hacl_Hash_SHA2.c) := $(HACL_URL)/gcc-compatible/Hacl_Hash_SHA2.c
+NAME(Hacl_Hash_SHA2.c) := src/lib/hacl/Hacl_Hash_SHA2.c
+ SHA(Hacl_Hash_SHA2.c) := 5b34672d592299b6557051c905b453cc968981f0e6529e6c48a12e43434aa273
+
+ URL(Hacl_Hash_SHA2.h) := $(HACL_URL)/gcc-compatible/Hacl_Hash_SHA2.h
+NAME(Hacl_Hash_SHA2.h) := src/lib/hacl/Hacl_Hash_SHA2.h
+ SHA(Hacl_Hash_SHA2.h) := 616685799d2d029411ec8fe5c15aaedd481ecd75edf29161b12cf3d9f20b7d4c
+
+ URL(internal_Hacl_Hash_SHA2.h) := $(HACL_URL)/gcc-compatible/internal/Hacl_Hash_SHA2.h
+NAME(internal_Hacl_Hash_SHA2.h) := src/lib/hacl/internal/Hacl_Hash_SHA2.h
+ SHA(internal_Hacl_Hash_SHA2.h) := 709c6272f77e2368f6cc0bf36527e3b16dd5d5f3dc26a2afdef8238200af8770
 
  URL(Hacl_Bignum.c) := $(HACL_URL)/gcc-compatible/Hacl_Bignum.c
 NAME(Hacl_Bignum.c) := src/lib/hacl/Hacl_Bignum.c

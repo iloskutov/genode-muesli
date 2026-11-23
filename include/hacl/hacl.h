@@ -33,6 +33,42 @@ extern "C" {
 void Hacl_Hash_MD5_hash(unsigned char *output, unsigned char *input, unsigned input_len);
 
 /**
+ * SHA-256 of 'input_len' bytes at 'input' into the 32 bytes at 'output'
+ */
+void Hacl_Hash_SHA2_hash_256(unsigned char *output, unsigned char *input, unsigned input_len);
+
+/*
+ * The streaming SHA-256 without allocation: the caller provides the state,
+ * 'block_state' pointing to 8 words and 'buf' to 64 bytes of its own (HACL*'s
+ * Hacl_Hash_SHA2_malloc_256 would allocate them)
+ */
+#ifndef internal_Hacl_Streaming_Types_H
+typedef struct Hacl_Streaming_MD_state_32_s
+{
+	unsigned           *block_state;
+	unsigned char      *buf;
+	unsigned long long  total_len;
+} Hacl_Streaming_MD_state_32;
+#endif
+
+/**
+ * Start a hash in 'state'
+ */
+void Hacl_Hash_SHA2_reset_256(Hacl_Streaming_MD_state_32 *state);
+
+/**
+ * Feed 'input_len' bytes, returns 0 or, beyond 2^61 bytes in all, an error
+ */
+unsigned char Hacl_Hash_SHA2_update_256(Hacl_Streaming_MD_state_32 *state,
+                                        unsigned char *input, unsigned input_len);
+
+/**
+ * The digest of the bytes so far into the 32 bytes at 'output' ('state' stays
+ * usable)
+ */
+void Hacl_Hash_SHA2_digest_256(Hacl_Streaming_MD_state_32 *state, unsigned char *output);
+
+/**
  * res = a^b mod n, not constant-time in 'b' (for public exponents)
  *
  * 'n', 'a', and 'res' have 'len' limbs, 'b' has at most 'bBits' significant

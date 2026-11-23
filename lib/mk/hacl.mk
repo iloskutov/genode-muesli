@@ -1,6 +1,6 @@
 #
 # The parts of HACL* (port 'hacl') that MüesliOS uses, the declarations in
-# <hacl/hacl.h>: MD5 and the bignum arithmetic
+# <hacl/hacl.h>: MD5, SHA-256 and the bignum arithmetic
 #
 # The code is C99 that needs only memcpy and memset from the C library, which
 # ld.lib.so provides. The headers of 'include' stand in for the C library's
@@ -10,7 +10,7 @@
 
 HACL_DIR := $(call select_from_ports,hacl)/src/lib/hacl
 
-SRC_C := Hacl_Hash_MD5.c Hacl_Bignum.c Hacl_Bignum32.c check.c
+SRC_C := Hacl_Hash_MD5.c Hacl_Hash_SHA2.c Hacl_Bignum.c Hacl_Bignum32.c check.c
 
 INC_DIR += $(REP_DIR)/src/lib/hacl/include
 INC_DIR += $(HACL_DIR) $(HACL_DIR)/karamel/include $(HACL_DIR)/karamel/krmllib/dist/minimal
