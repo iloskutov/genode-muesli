@@ -7,9 +7,10 @@
 # metadata, escaped blocks, transaction scopes), and with its journal the
 # store workload of the host test damaged files in the second session. This
 # port is the same library 150 commits later plus reading the holes of
-# sparse files as zeros and the metadata_csum_seed Android formats its
-# partitions with (src/lib/lwext4/*.patch, each file says what it fixes and
-# how it was found).
+# sparse files as zeros, the metadata_csum_seed Android formats its
+# partitions with, and the fixes the power-cut tests of the phone's store
+# asked for (src/lib/lwext4/*.patch, each file says what it fixes and how
+# it was found).
 #
 LICENSE   := GPLv2
 VERSION   := git-58bcf89
@@ -25,5 +26,10 @@ DIR(lwext4)  := src/lib/lwext4
 TAR_OPT(lwext4) := --strip-components 1
 
 PATCHES   := src/lib/lwext4/sparse_hole_read.patch \
-             src/lib/lwext4/csum_seed.patch
+             src/lib/lwext4/csum_seed.patch \
+             src/lib/lwext4/rename_replace.patch \
+             src/lib/lwext4/replay_flush_order.patch \
+             src/lib/lwext4/journal_sequence.patch \
+             src/lib/lwext4/revoke_freed_blocks.patch \
+             src/lib/lwext4/checkpoint_journal_inode_block.patch
 PATCH_OPT := -p1 -d src/lib/lwext4

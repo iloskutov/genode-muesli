@@ -1,0 +1,57 @@
+Journal: revoke every freed block
+
+A freed block was revoked only if a copy of it still waited to be written
+in place (a block record existed). The journal can hold a copy much
+longer: in a transaction that is complete but still behind the start of
+the log, because an older transaction is not. When such a block is freed
+and reused as file content and the power is cut, the replay -- lwext4's
+and e2fsck's alike -- writes the old copy over the content. e2fsck then
+finds nothing: the file system is consistent, a file is not.
+
+Seen in the power-cut enumeration once files had fragmented enough to
+need an extent block outside the inode: the freed extent block came back
+as the content of a 1 MiB store file (3827 of 24820 cut points over eight
+sessions showed a complete store file with a wrong checksum).
+
+Now every freed block gets a revoke record in the transaction that frees
+it; a few bytes per block.
+
+diff --git a/src/ext4_journal.c b/src/ext4_journal.c
+index ea5483f..9ddf803 100644
+--- a/src/ext4_journal.c
++++ b/src/ext4_journal.c
+@@ -1714,25 +1714,15 @@ int jbd_trans_revoke_block(struct jbd_trans *trans,
+ int jbd_trans_try_revoke_block(struct jbd_trans *trans,
+ 			       ext4_fsblk_t lba)
+ {
+-	struct jbd_journal *journal = trans->journal;
+-	struct jbd_block_rec *block_rec =
+-		jbd_trans_block_rec_lookup(journal, lba);
+-
+-	if (block_rec) {
+-		if (block_rec->trans == trans) {
+-			struct jbd_buf *jbd_buf =
+-				TAILQ_LAST(&block_rec->dirty_buf_queue,
+-					jbd_buf_dirty);
+-			/* If there are still unwritten buffers. */
+-			if (TAILQ_FIRST(&block_rec->dirty_buf_queue) !=
+-			    jbd_buf)
+-				jbd_trans_revoke_block(trans, lba);
+-
+-		} else
+-			jbd_trans_revoke_block(trans, lba);
+-	}
+-
+-	return EOK;
++	/*
++	 * Every freed block is revoked. A block record exists only while a
++	 * copy of the block waits to be written in place; the journal can
++	 * hold a copy of the block much longer, in a transaction that is
++	 * complete but still behind the start of the log because an older
++	 * one is not. Such a copy, replayed after a power cut, overwrites
++	 * whatever the block has been reused for since.
++	 */
++	return jbd_trans_revoke_block(trans, lba);
+ }
+ 
+ /**@brief  Free a transaction

@@ -1,0 +1,54 @@
+Journal: checkpoint the block that holds the journal inode
+
+The journal keeps a reference to the inode-table block of its own inode
+for as long as it is in use, and the block cache does not write a block
+that is referenced. That block also holds the first user inodes (on the
+store: the two directories and the first files). A transaction that
+changed one of them could therefore never be checkpointed; it stayed at
+the head of the checkpoint queue and held back the start of the log for
+every transaction after it, until the journal was full and everything
+was flushed at once. In between, the blocks in place were arbitrarily old
+(a read-only mount without replay showed files of earlier generations
+with wrong sizes) and a replay had the whole session to redo.
+
+The block is now written right after the commit of each transaction, so
+transactions are checkpointed when the operation that made them returns.
+
+diff --git a/src/ext4_journal.c b/src/ext4_journal.c
+index 9ddf803..00b14fb 100644
+--- a/src/ext4_journal.c
++++ b/src/ext4_journal.c
+@@ -2159,6 +2159,25 @@ static void jbd_trans_end_write(struct ext4_bcache *bc __unused,
+ 	}
+ }
+ 
++/*
++ * The block that holds the journal inode is referenced by 'jbd_fs' as long
++ * as the journal is in use, so the block cache never writes it on its own.
++ * It is an inode-table block like any other: a transaction that changed an
++ * inode in it could not be checkpointed, stayed at the head of the
++ * checkpoint queue and kept the start of the log where it was, with every
++ * later transaction behind it -- until the journal was full. Write the
++ * block once the transaction that changed it is committed.
++ */
++static void jbd_journal_cp_journal_inode_block(struct jbd_journal *journal)
++{
++	struct jbd_fs *jbd_fs = journal->jbd_fs;
++	struct ext4_buf *buf = jbd_fs->inode_ref.block.buf;
++
++	if (buf && ext4_bcache_test_flag(buf, BC_DIRTY) &&
++	    buf->end_write == jbd_trans_end_write)
++		ext4_block_flush_buf(jbd_fs->bdev, buf);
++}
++
+ /**@brief  Commit a transaction to the journal immediately.
+  * @param  journal current journal session
+  * @param  trans transaction
+@@ -2254,6 +2273,7 @@ static int __jbd_journal_commit_trans(struct jbd_journal *journal,
+ 		if (trans->data_cnt)
+ 			jbd_journal_cp_trans(journal, trans);
+ 	}
++	jbd_journal_cp_journal_inode_block(journal);
+ Finish:
+ 	if (rc != EOK && rc != ENOSPC) {
+ 		journal->last = last;

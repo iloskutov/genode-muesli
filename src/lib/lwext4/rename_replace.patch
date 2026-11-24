@@ -1,0 +1,163 @@
+Rename over an existing file and removal of a file in one transaction
+
+ext4_frename() refused an existing target (EEXIST), so a caller had to
+remove the target first: after a power cut between the two steps the name
+is gone. ext4_fremove() truncated the file in transactions of its own
+before it removed the name: after a power cut in between the name refers
+to an empty file. Both showed up in the power-cut enumeration of the
+store workload (host test, 87 of 1736 cut points).
+
+- rename: an existing regular file is replaced. The directory entry is
+  pointed at the renamed inode, and the file it named before loses its
+  link, its blocks and its inode in the same transaction. Directories and
+  a target larger than CONFIG_MAX_TRUNCATE_SIZE (16 MiB, more than one
+  transaction) still yield EEXIST.
+- remove: a file up to CONFIG_MAX_TRUNCATE_SIZE is truncated in the
+  transaction that removes its name. Larger files are cut down in steps
+  first, as before.
+
+diff --git a/src/ext4.c b/src/ext4.c
+index 90ce45e..2142887 100644
+--- a/src/ext4.c
++++ b/src/ext4.c
+@@ -1130,6 +1130,87 @@ static int ext4_generic_open(ext4_file *f, const char *path, const char *flags,
+ 	return r;
+ }
+ 
++/*
++ * Drop one link of a regular file inside the running transaction. With
++ * the last link the blocks and the inode are freed in that transaction,
++ * so the file disappears in one step. The caller made sure that the file
++ * is not larger than CONFIG_MAX_TRUNCATE_SIZE (one transaction).
++ */
++static int ext4_drop_file_link(struct ext4_inode_ref *victim)
++{
++	int r = EOK;
++
++	if (ext4_inode_get_links_cnt(victim->inode)) {
++		ext4_fs_inode_links_count_dec(victim);
++		victim->dirty = true;
++	}
++
++	if (!ext4_inode_get_links_cnt(victim->inode)) {
++		r = ext4_fs_truncate_inode(victim, 0);
++		if (r != EOK)
++			return r;
++
++		ext4_inode_set_del_time(victim->inode, -1L);
++		r = ext4_fs_free_inode(victim);
++	}
++	return r;
++}
++
++/*
++ * Rename over an existing name: the directory entry found in 'result' is
++ * pointed at 'child' and the file it named before loses that link, all in
++ * the running transaction. After a power cut the name refers to the old
++ * file or to the new one, never to none. Regular files only; EEXIST
++ * otherwise, and for a replaced file too large for one transaction.
++ *
++ * Releases 'result'.
++ */
++static int ext4_replace_entry(struct ext4_mountpoint *mp,
++			      struct ext4_inode_ref *dir,
++			      struct ext4_dir_search_result *result,
++			      struct ext4_inode_ref *child)
++{
++	struct ext4_fs *const fs = &mp->fs;
++	struct ext4_sblock *const sb = &mp->fs.sb;
++	struct ext4_inode_ref victim;
++	uint32_t victim_ino = ext4_dir_en_get_inode(result->dentry);
++	int r, r2;
++
++	if (victim_ino == child->index ||
++	    !ext4_inode_is_type(sb, child->inode, EXT4_INODE_MODE_FILE)) {
++		ext4_dir_destroy_result(dir, result);
++		return EEXIST;
++	}
++
++	r = ext4_fs_get_inode_ref(fs, victim_ino, &victim);
++	if (r != EOK) {
++		ext4_dir_destroy_result(dir, result);
++		return r;
++	}
++
++	if (!ext4_inode_is_type(sb, victim.inode, EXT4_INODE_MODE_FILE) ||
++	    ext4_inode_get_size(sb, victim.inode) > CONFIG_MAX_TRUNCATE_SIZE) {
++		ext4_fs_put_inode_ref(&victim);
++		ext4_dir_destroy_result(dir, result);
++		return EEXIST;
++	}
++
++	ext4_dir_en_set_inode(result->dentry, child->index);
++	if (ext4_sb_feature_incom(sb, EXT4_FINCOM_FILETYPE))
++		ext4_dir_en_set_inode_type(sb, result->dentry,
++					   EXT4_DE_REG_FILE);
++
++	ext4_dir_set_csum(dir, (void *)result->block.data);
++	ext4_trans_set_block_dirty(result->block.buf);
++
++	r = ext4_dir_destroy_result(dir, result);
++	if (r == EOK)
++		r = ext4_drop_file_link(&victim);
++
++	r2 = ext4_fs_put_inode_ref(&victim);
++	return r != EOK ? r : r2;
++}
++
+ static int ext4_create_hardlink(const char *path,
+ 		struct ext4_inode_ref *child_ref, bool rename)
+ {
+@@ -1180,6 +1261,11 @@ static int ext4_create_hardlink(const char *path,
+ 			r = ext4_link(mp, &ref, child_ref, path, len, rename);
+ 			break;
+ 		} else if (r == EOK && is_goal) {
++			if (rename) {
++				r = ext4_replace_entry(mp, &ref, &result,
++						       child_ref);
++				break;
++			}
+ 			/*Destroy last result*/
+ 			ext4_dir_destroy_result(&ref, &result);
+ 			r = EEXIST;
+@@ -1493,18 +1579,30 @@ int ext4_fremove(const char *path)
+ 		return r;
+ 	}
+ 
+-	/*Link count will be zero, the inode should be freed. */
++	/*
++	 * Link count will be zero, the inode should be freed. A file that
++	 * fits one transaction is truncated in the transaction that removes
++	 * its name: after a power cut the file is there, complete, or gone.
++	 * A larger one is cut down in steps first and can be found shorter.
++	 */
+ 	if (ext4_inode_get_links_cnt(child.inode) == 1) {
+-		ext4_block_cache_write_back(mp->fs.bdev, 1);
+-		r = ext4_trunc_inode(mp, child.index, 0);
+-		if (r != EOK) {
+-			ext4_fs_put_inode_ref(&parent);
+-			ext4_fs_put_inode_ref(&child);
+-			ext4_trans_abort(mp);
+-			EXT4_MP_UNLOCK(mp);
+-			return r;
++		if (ext4_inode_get_size(&mp->fs.sb, child.inode) <=
++		    CONFIG_MAX_TRUNCATE_SIZE) {
++			r = ext4_fs_truncate_inode(&child, 0);
++			if (r != EOK)
++				goto Finish;
++		} else {
++			ext4_block_cache_write_back(mp->fs.bdev, 1);
++			r = ext4_trunc_inode(mp, child.index, 0);
++			if (r != EOK) {
++				ext4_fs_put_inode_ref(&parent);
++				ext4_fs_put_inode_ref(&child);
++				ext4_trans_abort(mp);
++				EXT4_MP_UNLOCK(mp);
++				return r;
++			}
++			ext4_block_cache_write_back(mp->fs.bdev, 0);
+ 		}
+-		ext4_block_cache_write_back(mp->fs.bdev, 0);
+ 	}
+ 
+ 	/*Set path*/
