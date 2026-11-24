@@ -1,0 +1,110 @@
+Zero-fill the holes of a sparse file in ext4_fread()
+
+The block-run loop of ext4_fread() did not check for holes (fblock == 0):
+it read physical block 0 (the superblock) into the caller's buffer, which
+corrupted large reads of the Pixel modem firmware image (a sparse file).
+
+diff --git a/src/ext4.c b/src/ext4.c
+index 90ce45e..a5ebcad 100644
+--- a/src/ext4.c
++++ b/src/ext4.c
+@@ -1769,30 +1769,53 @@ int ext4_fread(ext4_file *file, void *buf, size_t size, size_t *rcnt)
+ 		iblock_idx++;
+ 	}
+ 
+-	fblock_start = 0;
+-	fblock_count = 0;
++	/*
++	 * Read the aligned middle of the request one run at a time. A run is
++	 * a maximal sequence of contiguous data blocks (read together) or of
++	 * hole blocks (zero-filled). The original loop did not check for
++	 * holes: with fblock == 0 it read physical block 0 into the buffer.
++	 */
+ 	while (size >= block_size) {
+-		while (iblock_idx < iblock_last) {
+-			r = ext4_fs_get_inode_dblk_idx(&ref, iblock_idx,
+-						       &fblock, true);
+-			if (r != EOK)
+-				goto Finish;
++		bool hole;
+ 
+-			iblock_idx++;
++		r = ext4_fs_get_inode_dblk_idx(&ref, iblock_idx, &fblock, true);
++		if (r != EOK)
++			goto Finish;
++
++		hole         = (fblock == 0);
++		fblock_start = fblock;
++		fblock_count = 1;
++		iblock_idx++;
+ 
+-			if (!fblock_start)
+-				fblock_start = fblock;
++		/* extend the run while it stays the same kind and fits */
++		while (iblock_idx < iblock_last &&
++		       size >= (uint64_t)block_size * (fblock_count + 1)) {
++			ext4_fsblk_t nb;
+ 
+-			if ((fblock_start + fblock_count) != fblock)
++			r = ext4_fs_get_inode_dblk_idx(&ref, iblock_idx, &nb,
++						       true);
++			if (r != EOK)
++				goto Finish;
++
++			if (hole) {
++				if (nb != 0)
++					break;
++			} else if (nb != fblock_start + fblock_count) {
+ 				break;
++			}
+ 
+ 			fblock_count++;
++			iblock_idx++;
+ 		}
+ 
+-		r = ext4_blocks_get_direct(file->mp->fs.bdev, u8_buf, fblock_start,
+-					   fblock_count);
+-		if (r != EOK)
+-			goto Finish;
++		if (hole)
++			memset(u8_buf, 0, block_size * fblock_count);
++		else {
++			r = ext4_blocks_get_direct(file->mp->fs.bdev, u8_buf,
++						   fblock_start, fblock_count);
++			if (r != EOK)
++				goto Finish;
++		}
+ 
+ 		size -= block_size * fblock_count;
+ 		u8_buf += block_size * fblock_count;
+@@ -1800,9 +1823,6 @@ int ext4_fread(ext4_file *file, void *buf, size_t size, size_t *rcnt)
+ 
+ 		if (rcnt)
+ 			*rcnt += block_size * fblock_count;
+-
+-		fblock_start = fblock;
+-		fblock_count = 1;
+ 	}
+ 
+ 	if (size) {
+@@ -1811,10 +1831,16 @@ int ext4_fread(ext4_file *file, void *buf, size_t size, size_t *rcnt)
+ 		if (r != EOK)
+ 			goto Finish;
+ 
+-		off = fblock * block_size;
+-		r = ext4_block_readbytes(file->mp->fs.bdev, off, u8_buf, size);
+-		if (r != EOK)
+-			goto Finish;
++		if (fblock == 0) {
++			/* the rest of the request lies in a hole */
++			memset(u8_buf, 0, size);
++		} else {
++			off = fblock * block_size;
++			r = ext4_block_readbytes(file->mp->fs.bdev, off, u8_buf,
++						 size);
++			if (r != EOK)
++				goto Finish;
++		}
+ 
+ 		file->fpos += size;
+ 

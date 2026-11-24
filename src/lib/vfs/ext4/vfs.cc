@@ -2,6 +2,14 @@
  * \brief  Read-only ext2/3/4 VFS plug-in, backed by lwext4
  * \author Ivan Loskutov
  * \date   2026-05-30
+ *
+ *   + vfs
+ *     + dir dev | + block | name: modem
+ *     + ext4 | block: /dev/modem | root: /images/default
+ *
+ * lwext4 is the library 'lwext4', on the file 'block' of the VFS through
+ * 'Lwext4::File_device', which writes nothing unless asked to. The volume
+ * is mounted when the VFS is complete. One volume per component.
  */
 
 /*
@@ -12,15 +20,15 @@
 #include <vfs/file_system.h>
 #include <vfs/env.h>
 
+/* MüesliOS includes */
+#include <lwext4/file_device.h>
+
 /* lwext4 includes */
 extern "C" {
 #include <ext4.h>
 #include <ext4_errno.h>
 #include <ext4_inode.h>
 }
-
-/* local includes */
-#include "lwext4.h"
 
 namespace Vfs_ext4 {
 
@@ -38,18 +46,28 @@ class Vfs_ext4::File_system : public Vfs::File_system
 {
 	private:
 
+		Vfs::Env  &_env;
 		Allocator &_alloc;
 
 	public:
 
 		using Root = String<128>;
+		using Path = Mueslios::Sync_file::Path;
 
 	private:
+
+		Path const _block_path;
+		Root const _config_root;
+
+		Constructible<Mueslios::Sync_file> _file   { };
+		Constructible<Lwext4::File_device> _device { };
+
+		bool _mounted = false;
 
 		using Lw_path = String<Vfs::MAX_PATH_LEN + Root::capacity()>;
 
 		/* the directory the plug-in shows ('root'), empty for the whole */
-		Root const _root;
+		Root _root { };
 
 		/**
 		 * The path of lwext4 for the path 'path' of the plug-in
@@ -104,7 +122,7 @@ class Vfs_ext4::File_system : public Vfs::File_system
 			ext4_inode  inode { };
 			ext4_sblock *sb   = nullptr;
 
-			if (ext4_fill_raw_inode(_lw(path).string(), &ino, &inode) != EOK
+			if (ext4_raw_inode_fill(_lw(path).string(), &ino, &inode) != EOK
 			 || ext4_get_sblock(MOUNT, &sb) != EOK)
 				return false;
 
@@ -229,46 +247,78 @@ class Vfs_ext4::File_system : public Vfs::File_system
 			void destruct() override { destroy(_alloc, this); }
 		};
 
-	public:
-
-		File_system(Vfs::Env &env, Node const &config)
-		:
-			Vfs::File_system(Ident::from_node(config)), _alloc(env.alloc()),
-			_root(_resolved(config.attribute_value("root", Root())))
-		{ }
-
 		/**
-		 * Whether the config's 'root' is a directory of the file system
+		 * Mount the volume of the file '_block_path' at "/"
 		 */
-		bool root_valid() { return _type("/") == Dirent_type::DIRECTORY; }
-
-		/**
-		 * Register the Block session's device and mount it at "/"
-		 */
-		static bool mount(Vfs::Env &env, Node const &config)
+		bool _mount()
 		{
-			Lwext4::libc_alloc(env.alloc());
-
-			using Label = String<64>;
-			Label const label = config.attribute_value("label", Label());
-
-			ext4_blockdev *bd = Lwext4::block_device(env.env(), env.alloc(),
-			                                         label.string());
-			if (!bd)
+			Mueslios::Sync_file::Stat const st = Mueslios::Sync_file::stat(_env, _block_path);
+			if (!st.exists) {
+				error("ext4: no file '", _block_path, "' in the VFS");
 				return false;
+			}
 
-			int r = ext4_device_register(bd, nullptr, DEVICE);
+			_file.construct(_env, Mueslios::Sync_file::Attr { _block_path, false });
+			_device.construct(*_file, st.size, false);
+
+			Lwext4::heap(_alloc);
+
+			int r = ext4_device_register(&Lwext4::blockdev(*_device), DEVICE);
 			if (r != EOK) {
-				error("ext4: registering the device failed (", r, ")");
+				error("ext4: a volume is mounted already (one per component)");
+				_device.destruct(); _file.destruct();
 				return false;
 			}
 
 			r = ext4_mount(DEVICE, MOUNT, true);
 			if (r != EOK) {
-				error("ext4: mount failed (", r, ")");
+				error("ext4: mount of '", _block_path, "' failed: ", Lwext4::result_name(r));
+				ext4_device_unregister(DEVICE);
+				_device.destruct(); _file.destruct();
+				return false;
+			}
+
+			_root = _resolved(_config_root);
+			if (_type("/") != Dirent_type::DIRECTORY) {
+				error("ext4: root '", _config_root, "' is no directory");
+				_unmount();
 				return false;
 			}
 			return true;
+		}
+
+		void _unmount()
+		{
+			ext4_umount(MOUNT);
+			ext4_device_unregister(DEVICE);
+			_device.destruct();
+			_file.destruct();
+			_root = Root();
+		}
+
+	public:
+
+		File_system(Vfs::Env &env, Node const &config)
+		:
+			Vfs::File_system(Ident::from_node(config)),
+			_env(env), _alloc(env.alloc()),
+			_block_path(config.attribute_value("block", Path())),
+			_config_root(config.attribute_value("root", Root()))
+		{ }
+
+		~File_system()
+		{
+			if (_mounted)
+				_unmount();
+		}
+
+		/**
+		 * The VFS is complete: mount the volume (once)
+		 */
+		void resume_after_update() override
+		{
+			if (!_mounted)
+				_mounted = _mount();
 		}
 
 		void destruct() override { destroy(_alloc, this); }
@@ -379,17 +429,11 @@ extern "C" Genode::Vfs::File_system::Factory *vfs_file_system_factory(void)
 		{
 			using Fs = Vfs_ext4::File_system;
 
-			if (!Fs::mount(env, config))
-				return Error::DENIED;
-
-			Fs &fs = *new (env.alloc()) Fs(env, config);
-			if (!fs.root_valid()) {
-				error("ext4: root '", config.attribute_value("root", Fs::Root()),
-				      "' is no directory");
-				fs.destruct();
-				return Error::DENIED;
-			}
-			return { *this, { fs } };
+			Fs *fs = nullptr;
+			try { fs = new (env.alloc()) Fs(env, config); }
+			catch (Out_of_ram)  { return Error::DENIED; }
+			catch (Out_of_caps) { return Error::DENIED; }
+			return { *this, { *fs } };
 		}
 
 		void _free(Instance &instance) override { instance.fs.destruct(); }

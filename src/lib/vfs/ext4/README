@@ -1,23 +1,24 @@
 Read-only ext2/3/4 file system for the VFS, backed by lwext4
 
-The plug-in '<ext4/>' mounts the file system of a Block session read-only.
+The plug-in '<ext4/>' mounts the file system of a file of the VFS
+read-only, usually the one of the VFS plug-in 'block' for a Block session.
 It reads files, directories and symbolic links, and refuses every change.
 
-! + vfs | + ext4 | label: modem
+! + vfs
+!   + dir dev | + block | name: modem | label: modem
+!   + dir fs  | + ext4 | block: /dev/modem | root: /images/default
 
-'label' is the label of the Block session, empty by default. 'root' (the
-whole file system by default) shows a directory only; a symbolic link is
-resolved at the mount, e.g., 'root: /images/default' of the modem's
-firmware partition, which links its current version. There is one file
-system per component.
+'block' is the path of the file in the VFS. The volume is mounted when the
+VFS is complete; if that fails, the log says why and the plug-in shows
+nothing. 'root' (the whole file system by default) shows a directory only;
+a symbolic link is resolved at the mount, e.g., 'root: /images/default' of
+the modem's firmware partition, which links its current version. There is
+one file system per component.
 
-lwext4 1.0.0 (port 'lwext4') carries two patches:
-
-- 'sparse_hole_read.patch': zeros for the holes of sparse files. Without it,
-  a read of whole blocks over a hole returns the superblock.
-- 'csum_seed_ignore.patch': mounts file systems with the feature
-  'metadata_csum_seed', as Android formats them. With the seed ignored,
-  checksums of metadata do not match, which lwext4 only warns about.
+lwext4 is the library 'lwext4', upstream master of 2022 with the patches
+of src/lib/lwext4. With them it reads the holes of sparse files as zeros
+and the metadata checksums of the feature 'metadata_csum_seed', as Android
+formats its partitions.
 
 'run/vfs_ext4_pixel' reads every file of the modem firmware partition of the
 Pixel 7 through the plug-in.

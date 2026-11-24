@@ -362,13 +362,15 @@ set phone_config [string cat $config_head$drivers {
     + service Report | + child report_rom
     + any-service    | + parent
 
-+ start vfs_b | caps: 300 | ram: 16M
++ start vfs_b | caps: 300 | ram: 24M
   . the files of the phone on modem_b
   + binary vfs
   + provides | + service File_system
   + config
-    + vfs | + ext4
-    + default-policy | root: / | writeable: no
+    + vfs
+      + dir dev | + block | name: modem_b
+      + dir fs  | + ext4 | block: /dev/modem_b
+    + default-policy | root: /fs | writeable: no
   + route
     + service Block | + child part_block
     + any-service   | + parent

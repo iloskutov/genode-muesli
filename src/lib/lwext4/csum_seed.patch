@@ -1,0 +1,168 @@
+Metadata checksums with the feature metadata_csum_seed
+
+With the incompat feature csum_seed (0x2000, which lwext4 calls
+BG_USE_META_CSUM) the seed of every metadata checksum is the superblock's
+s_checksum_seed instead of the crc32c of the UUID, so that the UUID can
+change without rewriting the metadata (Linux: ext4_fill_super,
+s_csum_seed). lwext4 refused such volumes, and Android formats its ext4
+partitions with it (the modem's firmware partition, persist).
+
+The superblock gets the fields s_prj_quota_inum and s_checksum_seed,
+ext4_sb_csum_seed() returns the seed as Linux computes it, the checksums
+of bitmaps, group descriptors, inodes, extent blocks, directory blocks,
+htree nodes and xattr blocks start from it, and csum_seed is a supported
+feature. The checksums of the journal keep the journal's own UUID, as in
+jbd2.
+
+--- a/include/ext4_super.h	2026-11-23 23:21:49.930519573 +0100
++++ b/include/ext4_super.h	2026-11-23 23:22:09.876474204 +0100
+@@ -107,6 +107,13 @@
+ 		   : size;
+ }
+ 
++/**@brief   Seed of the metadata checksums (crc32c): the superblock's
++ *          checksum_seed with the feature csum_seed, else the crc32c of
++ *          the file system's UUID.
++ * @param   s superblock descriptor
++ * @return  seed*/
++uint32_t ext4_sb_csum_seed(struct ext4_sblock *s);
++
+ /*************************Flags and features*********************************/
+ 
+ /**@brief   Support check of flag.
+--- a/include/ext4_types.h	2026-11-23 23:21:49.930542389 +0100
++++ b/include/ext4_types.h	2026-11-23 23:22:09.876385596 +0100
+@@ -174,7 +174,9 @@
+ 	uint8_t  encrypt_algos[4];	/* Encryption algorithms in use  */
+ 	uint8_t  encrypt_pw_salt[16];	/* Salt used for string2key algorithm */
+ 	uint32_t lpf_ino;		/* Location of the lost+found inode */
+-	uint32_t padding[100];	/* Padding to the end of the block */
++	uint32_t prj_quota_inum;	/* inode for tracking project quota */
++	uint32_t checksum_seed;	/* crc32c(uuid) if csum_seed set */
++	uint32_t padding[98];	/* Padding to the end of the block */
+ 	uint32_t checksum;		/* crc32c(superblock) */
+ };
+ 
+@@ -247,6 +249,7 @@
+ #define EXT4_FINCOM_EA_INODE 0x0400	 /* EA in inode */
+ #define EXT4_FINCOM_DIRDATA 0x1000	  /* data in dirent */
+ #define EXT4_FINCOM_BG_USE_META_CSUM 0x2000 /* use crc32c for bg */
++#define EXT4_FINCOM_CSUM_SEED 0x2000 /* metadata checksum seed in sb */
+ #define EXT4_FINCOM_LARGEDIR 0x4000	 /* >2GB or 3-lvl htree */
+ #define EXT4_FINCOM_INLINE_DATA 0x8000      /* data in inode */
+ 
+@@ -281,7 +284,7 @@
+ #define EXT4_SUPPORTED_FINCOM                              \
+ 	(EXT4_FINCOM_FILETYPE | EXT4_FINCOM_META_BG |      \
+ 	 EXT4_FINCOM_EXTENTS | EXT4_FINCOM_FLEX_BG |       \
+-	 EXT4_FINCOM_64BIT)
++	 EXT4_FINCOM_64BIT | EXT4_FINCOM_CSUM_SEED)
+ 
+ #define EXT4_SUPPORTED_FRO_COM                             \
+ 	(EXT4_FRO_COM_SPARSE_SUPER |                       \
+--- a/src/ext4_balloc.c	2026-11-23 23:21:49.930679797 +0100
++++ b/src/ext4_balloc.c	2026-11-23 23:22:09.878138304 +0100
+@@ -92,8 +92,7 @@
+ 		uint32_t blocks_per_group = ext4_get32(sb, blocks_per_group);
+ 
+ 		/* First calculate crc32 checksum against fs uuid */
+-		checksum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid,
+-				sizeof(sb->uuid));
++		checksum = ext4_sb_csum_seed(sb);
+ 		/* Then calculate crc32 checksum against block_group_desc */
+ 		checksum = ext4_crc32c(checksum, bitmap, blocks_per_group / 8);
+ 	}
+--- a/src/ext4_dir.c	2026-11-23 23:21:49.930755861 +0100
++++ b/src/ext4_dir.c	2026-11-23 23:22:09.877891263 +0100
+@@ -86,7 +86,7 @@
+ 	uint32_t ino_gen = to_le32(ext4_inode_get_generation(inode_ref->inode));
+ 
+ 	/* First calculate crc32 checksum against fs uuid */
+-	csum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
++	csum = ext4_sb_csum_seed(sb);
+ 	/* Then calculate crc32 checksum against inode number
+ 	 * and inode generation */
+ 	csum = ext4_crc32c(csum, &ino_index, sizeof(ino_index));
+--- a/src/ext4_dir_idx.c	2026-11-23 23:21:49.930776757 +0100
++++ b/src/ext4_dir_idx.c	2026-11-23 23:22:09.877795775 +0100
+@@ -227,7 +227,7 @@
+ 		orig_cum = t->checksum;
+ 		t->checksum = 0;
+ 		/* First calculate crc32 checksum against fs uuid */
+-		csum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
++		csum = ext4_sb_csum_seed(sb);
+ 		/* Then calculate crc32 checksum against inode number
+ 		 * and inode generation */
+ 		csum = ext4_crc32c(csum, &ino_index, sizeof(ino_index));
+--- a/src/ext4_extent.c	2026-11-23 23:21:49.930802501 +0100
++++ b/src/ext4_extent.c	2026-11-23 23:22:09.877665727 +0100
+@@ -663,7 +663,7 @@
+ 		    to_le32(ext4_inode_get_generation(inode_ref->inode));
+ 		/* First calculate crc32 checksum against fs uuid */
+ 		checksum =
+-		    ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
++		    ext4_sb_csum_seed(sb);
+ 		/* Then calculate crc32 checksum against inode number
+ 		 * and inode generation */
+ 		checksum = ext4_crc32c(checksum, &ino_index, sizeof(ino_index));
+--- a/src/ext4_fs.c	2026-11-23 23:21:49.930831397 +0100
++++ b/src/ext4_fs.c	2026-11-23 23:22:09.877495518 +0100
+@@ -507,8 +507,7 @@
+ 		bg->checksum = 0;
+ 
+ 		/* First calculate crc32 checksum against fs uuid */
+-		checksum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid,
+-				sizeof(sb->uuid));
++		checksum = ext4_sb_csum_seed(sb);
+ 		/* Then calculate crc32 checksum against bgid */
+ 		checksum = ext4_crc32c(checksum, &le32_bgid, sizeof(bgid));
+ 		/* Finally calculate crc32 checksum against block_group_desc */
+@@ -669,8 +668,7 @@
+ 		ext4_inode_set_csum(sb, inode_ref->inode, 0);
+ 
+ 		/* First calculate crc32 checksum against fs uuid */
+-		checksum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid,
+-				       sizeof(sb->uuid));
++		checksum = ext4_sb_csum_seed(sb);
+ 		/* Then calculate crc32 checksum against inode number
+ 		 * and inode generation */
+ 		checksum = ext4_crc32c(checksum, &ino_index, sizeof(ino_index));
+--- a/src/ext4_ialloc.c	2026-11-23 23:21:49.930867957 +0100
++++ b/src/ext4_ialloc.c	2026-11-23 23:22:09.877324270 +0100
+@@ -100,7 +100,7 @@
+ 			ext4_get32(sb, inodes_per_group);
+ 
+ 		/* First calculate crc32 checksum against fs uuid */
+-		csum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
++		csum = ext4_sb_csum_seed(sb);
+ 		/* Then calculate crc32 checksum against inode bitmap */
+ 		csum = ext4_crc32c(csum, bitmap, (inodes_per_group + 7) / 8);
+ 	}
+--- a/src/ext4_super.c	2026-11-23 23:21:49.930959958 +0100
++++ b/src/ext4_super.c	2026-11-23 23:22:09.876541020 +0100
+@@ -115,6 +115,14 @@
+ 	s->checksum = to_le32(ext4_sb_csum(s));
+ }
+ 
++uint32_t ext4_sb_csum_seed(struct ext4_sblock *s)
++{
++	if (ext4_sb_feature_incom(s, EXT4_FINCOM_CSUM_SEED))
++		return to_le32(s->checksum_seed);
++
++	return ext4_crc32c(EXT4_CRC32_INIT, s->uuid, sizeof(s->uuid));
++}
++
+ int ext4_sb_write(struct ext4_blockdev *bdev, struct ext4_sblock *s)
+ {
+ 	ext4_sb_set_csum(s);
+--- a/src/ext4_xattr.c	2026-11-23 23:21:49.930985334 +0100
++++ b/src/ext4_xattr.c	2026-11-23 23:22:09.876960397 +0100
+@@ -190,7 +190,7 @@
+ 		header->h_checksum = 0;
+ 		/* First calculate crc32 checksum against fs uuid */
+ 		checksum =
+-		    ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
++		    ext4_sb_csum_seed(sb);
+ 		/* Then calculate crc32 checksum block number */
+ 		checksum =
+ 		    ext4_crc32c(checksum, &le64_blocknr, sizeof(le64_blocknr));

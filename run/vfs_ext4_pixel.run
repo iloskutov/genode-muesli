@@ -4,7 +4,7 @@
 # 'part_block' serves one partition of the UFS unit 'sda', by default 19, the
 # modem firmware partition 'modem_a' (ext4). Its partition report, logged by
 # 'report_rom', shows the names. The 'vfs' server mounts the partition with
-# '<ext4/>'. 'test-vfs_ext4' reads every file of it twice, in pieces of
+# '<ext4/>' on the file of the VFS plug-in 'block'. 'test-vfs_ext4' reads every file of it twice, in pieces of
 # 4 KiB and of 1 MiB, logs path, size and CRC-32 per file, and ends with
 # "vfs_ext4: PASS" or "vfs_ext4: FAIL". Nothing is written to the storage:
 # the UFS policy is read-only.
@@ -97,8 +97,10 @@ config
 + start vfs | caps: 200 | ram: 32M
   + provides | + service File_system
   + config
-    + vfs | + ext4
-    + default-policy | root: / | writeable: no
+    + vfs
+      + dir dev | + block | name: volume
+      + dir fs  | + ext4 | block: /dev/volume
+    + default-policy | root: /fs | writeable: no
   + route
     + service Block | + child part_block
     + any-service   | + parent

@@ -1,13 +1,10 @@
 /*
- * \brief  <string.h> for lwext4, which is built without a C library
+ * \brief  Minimal <string.h> for the libc-free lwext4 build
  * \author Ivan Loskutov
- * \date   2026-05-30
+ * \date   2026-10-01
  *
- * memcpy and memset come from the base library, the others from libc.cc.
- */
-
-/*
- * SPDX-License-Identifier: MIT
+ * Only what lwext4 uses. memcpy and memset come from the base library, the
+ * rest from the shim (src/lib/lwext4/shim.cc).
  */
 
 #ifndef _LWEXT4__STRING_H_

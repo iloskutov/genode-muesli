@@ -1,13 +1,29 @@
+#
+# lwext4 as of upstream master (2022-09), for the ext4 plug-ins
+#
+# The last release, 1.0.0 of 2016, is too old for writing: its mkfs creates
+# no journal, the 150 upstream commits since then include the journal fixes
+# one would have to make again (revoke records for freed blocks, stale
+# metadata, escaped blocks, transaction scopes), and with its journal the
+# store workload of the host test damaged files in the second session. This
+# port is the same library 150 commits later plus reading the holes of
+# sparse files as zeros and the metadata_csum_seed Android formats its
+# partitions with (src/lib/lwext4/*.patch, each file says what it fixes and
+# how it was found).
+#
 LICENSE   := GPLv2
-VERSION   := 1.0.0
+VERSION   := git-58bcf89
 DOWNLOADS := lwext4.archive
 
-URL(lwext4) := https://github.com/gkostka/lwext4/archive/refs/tags/v$(VERSION).tar.gz
-SHA(lwext4) := 0991d092e46adb4f11898f47776816a9ac65aeb4e5175f477ba73301e82eb14a
-DIR(lwext4) := src/lib/lwext4
+LWEXT4_REV := 58bcf89a121b72d4fb66334f1693d3b30e4cb9c5
+
+URL(lwext4)  := https://github.com/gkostka/lwext4/archive/$(LWEXT4_REV).tar.gz
+NAME(lwext4) := lwext4-$(LWEXT4_REV).tar.gz
+SHA(lwext4)  := 8f7cce20f5dad2719cb22982e64c75069af51741555c98d34a247a5d8f154890
+DIR(lwext4)  := src/lib/lwext4
 
 TAR_OPT(lwext4) := --strip-components 1
 
-PATCHES   := src/lib/vfs/ext4/sparse_hole_read.patch \
-             src/lib/vfs/ext4/csum_seed_ignore.patch
-PATCH_OPT := -p1
+PATCHES   := src/lib/lwext4/sparse_hole_read.patch \
+             src/lib/lwext4/csum_seed.patch
+PATCH_OPT := -p1 -d src/lib/lwext4
