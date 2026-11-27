@@ -23,6 +23,11 @@
  *   android_chardev        'pixel_modem', the modem's link (option modem)
  *   rtc                    'rtc', the RTC driver (on the Pixel the
  *                          platform driver provides an Rtc as well)
+ *   gpu                    'panthor_gpu', the GPU driver (option board of
+ *                          the Pixel): the GPU of a Mesa app and of the
+ *                          Mesa pkg 'mesa26_gpu-panfrost'; the app's driver
+ *                          ROM follows its gpu (chacheli/install.h), on the
+ *                          CPU with '--route gpu=mesa26_gpu-softpipe'
  *
  * A rule whose candidate is not there leaves the requirement to the
  * single candidate, a question on a terminal, or a refusal.
@@ -118,6 +123,8 @@ namespace Loeffeli::Autoroute {
 		if (type == "fs")                          return server_is("default_fs_rw");
 		if (type == "android_chardev")             return server_is("pixel_modem");
 		if (type == "rtc")                         return server_is("rtc");
+
+		if (type == "gpu")                         return server_is("panthor_gpu");
 
 		return -1;
 	}

@@ -171,6 +171,30 @@ option
     + rom dtb     | + parent | label: ft3658_touch-google_pixel7.dtb
     + rom         | + parent
 
++ child gpu_firmware | binary: fs_rom | ram: 2M | caps: 100 | priority: driver
+  . the firmware of panthor_gpu from the store: mali_csffw.bin of the
+  . port mali_firmware, in the proprietary bundle (lf proprietary import).
+  . Its server is the store's file system 'store.fs', not the alias
+  . default_fs_rw: this child and panthor_gpu start once the store is in
+  . use, not before on ram_fs (which has no firmware)
+  + provides | + rom
+  + connect
+    + fs  | + child store.fs | prepend_resource: /proprietary/firmware
+    + rom | + parent
+
++ child panthor_gpu | binary: panthor_gpu | ram: 512M | caps: 800 | priority: driver
+  . the Mali-G710 (repos/pixel/src/driver/gpu/panthor, as in the scenario
+  . glmark2_mali_pixel there): the Gpu sessions of the Mesa pkg
+  . 'mesa26_gpu-panfrost'. Its firmware is a file of the store: the
+  . driver starts with gpu_firmware once the store is in use
+  + provides | + gpu
+  + config | dtb: panthor-google_pixel7.dtb
+  + connect
+    + platform           | + child platform
+    + dma                | + child platform
+    + rom mali_csffw.bin | + child gpu_firmware
+    + rom                | + parent
+
 + child gs201_keys | binary: gs201_keys | ram: 1M | caps: 100 | priority: driver
   + config
     + key | name: KEY_POWER      | pin: power

@@ -85,7 +85,7 @@ board=${BOARD:-virt_qemu_arm_v8a}
 
 goa_dir=$(realpath "$genode_dir/../goa-packages")
 goa_user=iloskutov_pixel7
-goa_pkgs="faenschterli telephony telephony_modem phone messages contacts glmark2_26 android-launcher/modem_stack"
+goa_pkgs="faenschterli telephony telephony_modem phone messages contacts glmark2_26 mesa26_gpu-softpipe mesa26_gpu-panfrost android-launcher/modem_stack"
 
 goa_version() { cat "$goa_dir/$1/version"; }
 

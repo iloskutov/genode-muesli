@@ -23,4 +23,6 @@ config | rtc: yes | cpufreq: yes
   + device dsim0
 + policy | label_prefix: ft3658_touch | info: yes
   + device spi0
++ policy | label_prefix: panthor_gpu | info: yes
+  + device gpu
 -

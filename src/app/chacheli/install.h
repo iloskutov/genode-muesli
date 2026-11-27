@@ -42,7 +42,19 @@
  *       + fs data | + child default_fs_rw
  *
  * ('ram'/'caps' only if they differ from the pkg's; no affinity, cpu_placer
- * places the threads). With 'app: yes' (lf found an 'app' file in the
+ * places the threads). A Mesa app's driver, the ROM 'mesa26_gpu.lib.so',
+ * follows its 'gpu', so that the two always match: it comes from the GPU
+ * server if that one provides ROMs (the pkg 'mesa26_gpu-softpipe', with a
+ * dummy GPU), else from the child that provides ROMs and routes its own
+ * Gpu to that server (the pkg 'mesa26_gpu-panfrost' of 'panthor_gpu'):
+ *
+ *       + gpu                   | + child panthor_gpu
+ *       + rom mesa26_gpu.lib.so | + child mesa26_gpu-panfrost
+ *
+ * A UI app whose 'gpu' has no such driver is refused ('no Mesa driver for
+ * <server>').
+ *
+ * With 'app: yes' (lf found an 'app' file in the
  * pkg) and its 'title' and 'color', the child goes to the catalog of the
  * UI apps instead ('apps.h'), the answer is 'done' at once: the shell
  * starts it. It is done once the child is in the state report with all its
@@ -393,8 +405,70 @@ class Chacheli::Install : Noncopyable
 
 				g.tabular_node("connect", [&] {
 					c.connect.for_each([&] (Sculpt::Connection const &conn) {
-						conn.generate(g); }); });
+						conn.generate(g); });
+					_gen_mesa_driver(g, c); });
 			});
+		}
+
+		/**
+		 * Server of the ROM 'mesa26_gpu.lib.so' of a client whose 'gpu' goes
+		 * to 'gpu_server', invalid if there is none
+		 */
+		Name _mesa_driver(Name const &gpu_server) const
+		{
+			if (!gpu_server.valid())
+				return { };
+
+			bool roms = false;
+			_runtime_config.for_each_service([&] (Service const &service) {
+				if (service.server == gpu_server && service.type == Service::Type::ROM)
+					roms = true; });
+			if (roms)
+				return gpu_server;
+
+			/* the child that provides ROMs and routes its Gpu to the server */
+			Name driver { };
+			_runtime_handler.with_node([&] (Node const &config) {
+				config.for_each_sub_node("start", [&] (Node const &start) {
+					bool provides_roms = false, of_gpu = false;
+					start.with_optional_sub_node("provides", [&] (Node const &provides) {
+						provides.for_each_sub_node("service", [&] (Node const &service) {
+							if (service.attribute_value("name", Name()) == "ROM")
+								provides_roms = true; }); });
+					start.with_optional_sub_node("route", [&] (Node const &route) {
+						route.for_each_sub_node("service", [&] (Node const &service) {
+							if (service.attribute_value("name", Name()) != "Gpu")
+								return;
+							service.with_optional_sub_node("child", [&] (Node const &child) {
+								if (child.attribute_value("name", Name()) == gpu_server)
+									of_gpu = true; }); }); });
+					if (provides_roms && of_gpu && !driver.valid())
+						driver = start.attribute_value("name", Name()); }); });
+			return driver;
+		}
+
+		/**
+		 * Server of the 'gpu' of the prepared pkg, invalid without one
+		 */
+		Name _gpu_server(Component const &c) const
+		{
+			Name server { };
+			c.connect.for_each([&] (Sculpt::Connection const &conn) {
+				if (conn.required == Service::Type::GPU && conn.selected_service.constructed())
+					server = conn.selected_service->server; });
+			return server;
+		}
+
+		/**
+		 * The ROM 'mesa26_gpu.lib.so' that matches the 'gpu'
+		 */
+		void _gen_mesa_driver(Generator &g, Component const &c) const
+		{
+			Name const driver = _mesa_driver(_gpu_server(c));
+			if (driver.valid())
+				g.node("rom", [&] {
+					g.attribute("name", "mesa26_gpu.lib.so");
+					g.node("child", [&] { g.attribute("name", driver); }); });
 		}
 
 		void _update_deploy()
@@ -611,6 +685,14 @@ class Chacheli::Install : Noncopyable
 			});
 			if (refusal.valid())
 				return { State::FAILED, refusal };
+
+			/* a UI app with a GPU needs the Mesa driver of that GPU */
+			if (node.attribute_value("app", false)) {
+				Name const gpu = _gpu_server(c);
+				if (gpu.valid() && !_mesa_driver(gpu).valid())
+					return { State::FAILED, { "no Mesa driver for ", gpu,
+					                          ", install its pkg mesa26_gpu-<driver>" } };
+			}
 
 			auto gen_child = [&] (Generator &g) {
 				_gen_child(g, name, priority, ram, caps); };

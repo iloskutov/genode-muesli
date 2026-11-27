@@ -60,8 +60,10 @@
 #   telephony      lf depot install of telephony: it runs
 #   faenschterli   lf depot install of the shell: refused without --yes
 #                  (the permission of event -> gui), it runs with it
-#   apps           lf depot install of phone and glmark2_26: "in the
-#                  launcher", both in /model/catalog
+#   apps           lf depot install of phone, mesa26_gpu-softpipe and
+#                  glmark2_26: "in the launcher", both apps in
+#                  /model/catalog, glmark2's gpu and driver ROM
+#                  'mesa26_gpu.lib.so' at mesa26_gpu-softpipe
 #
 # No install names a route: the rules of lf choose them all.
 #   launcher       unlocked, the tiles of both apps are on the panel
@@ -368,15 +370,19 @@ else
 fi
 
 out=$(secs=300 dev shell lf depot install iloskutov_pixel7/pkg/phone 2>&1); rc=$?
+mesa=$(secs=300 dev shell lf depot install iloskutov_pixel7/pkg/mesa26_gpu-softpipe 2>&1); rc_mesa=$?
 out2=$(secs=600 dev shell lf depot install iloskutov_pixel7/pkg/glmark2_26 2>&1); rc2=$?
 catalog=$(dev shell cat /model/catalog 2>&1)
-if [ $rc -eq 0 ] && [ $rc2 -eq 0 ] &&
+if [ $rc -eq 0 ] && [ $rc_mesa -eq 0 ] && [ $rc2 -eq 0 ] &&
    grep -q "installed phone in the launcher" <<< "$out" &&
+   grep -q "installed mesa26_gpu-softpipe" <<< "$mesa" &&
    grep -q "installed glmark2_26 in the launcher" <<< "$out2" &&
-   grep -q "^+ app phone " <<< "$catalog" && grep -q "^+ app glmark2_26 " <<< "$catalog"; then
+   grep -q "^+ app phone " <<< "$catalog" && grep -q "^+ app glmark2_26 " <<< "$catalog" &&
+   grep -qE "gpu +\| \+ child mesa26_gpu-softpipe" <<< "$catalog" &&
+   grep -qE "rom mesa26_gpu.lib.so +\| \+ child mesa26_gpu-softpipe" <<< "$catalog"; then
 	pass apps
 else
-	fail apps "exit $rc/$rc2, '$out', '$out2'"
+	fail apps "exit $rc/$rc_mesa/$rc2, '$out', '$mesa', '$out2', '$catalog'"
 fi
 
 # the tiles: the colours of the apps' 'app' files, left of the initial

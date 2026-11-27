@@ -40,6 +40,11 @@
 #                       the rules of modem_orchestrator at <path> of the
 #                       bundle, made by repos/pixel/tool/rc_to_rules from
 #                       the init files (which the recipe names as 'init')
+#   port    <path> <port> <file>
+#                       the file <file> of the Genode port <port>
+#                       (tool/ports/current, after tool/ports/prepare_port)
+#                       at <path> of the bundle: firmware that is
+#                       redistributable but no part of the image
 #   voice_tuning <path> <parameter file>
 #                       the voice tuning of a call in the directory <path>
 #                       of the bundle, made by
@@ -251,7 +256,7 @@ class Factory:
 
 def read_recipe(path):
 	r = { 'device': None, 'tested': [], 'bad': [], 'init': [], 'file': [],
-	      'tree': [], 'prop': [], 'by_hand': [], 'rules': [],
+	      'tree': [], 'prop': [], 'by_hand': [], 'rules': [], 'port': [],
 	      'voice_tuning': [] }
 	for n, line in enumerate(open(path), 1):
 		w = line.split('#', 1)[0].split()
@@ -260,10 +265,13 @@ def read_recipe(path):
 		if w[0] == 'rules' and len(w) >= 3:
 			r['rules'].append((w[1].lstrip('/'), w[2:]))
 			continue
+		if w[0] == 'port' and len(w) == 4:
+			r['port'].append((w[1].lstrip('/'), w[2], w[3]))
+			continue
 		if w[0] == 'voice_tuning' and len(w) == 3:
 			r['voice_tuning'].append((w[1].lstrip('/'), w[2]))
 			continue
-		if w[0] not in r or w[0] in ('rules', 'voice_tuning') or len(w) != 2:
+		if w[0] not in r or w[0] in ('rules', 'port', 'voice_tuning') or len(w) != 2:
 			fail(f'{path}:{n}: bad line')
 		if w[0] == 'device':
 			r['device'] = w[1]
@@ -426,6 +434,16 @@ def cmd_build(a):
 			if r.returncode:
 				fail('rc_to_rules: ' + r.stderr.strip())
 			entries.append((rules, local))
+
+		genode_dir = os.path.join(os.path.dirname(os.path.realpath(__file__)), '../../..')
+		for path, port, name in recipe['port']:
+			r = subprocess.run([ os.path.join(genode_dir, 'tool/ports/current'),
+			                     '--no-print-directory', port ],
+			                   capture_output=True, text=True, cwd=genode_dir)
+			local = os.path.join(r.stdout.strip(), name)
+			if r.returncode or not os.path.isfile(local):
+				fail(f'port {port}: no {name}, run tool/ports/prepare_port {port}')
+			entries.append((path, local))
 
 		voice_tuning = os.path.join(os.path.dirname(os.path.realpath(__file__)),
 		                            '../../pixel/tool/voice_tuning_from_vendor')
