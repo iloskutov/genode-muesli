@@ -29,7 +29,7 @@ option
 
 + child adb | binary: init | ram: 260M | caps: 4000 | priority: driver
   . adb over the phone's USB cable: the gadget driver with the Type-C
-  . controller on hsi2c13 (repos/muesli/run/usb_adb_pixel) and 'usb_adb',
+  . controller on hsi2c13 (the board's child hsi2c13) and 'usb_adb',
   . in an init of their own, as the runtime has no Usb_gadget session;
   . the adb keys are the boot module 'adb_keys' (the PC's adbkey.pub)
   + config
@@ -44,13 +44,8 @@ option
   | | + service Dma
   | | + service File_system
   | | + service Report
+  | | + service I2c
   | + default | caps: 100 | ram: 1M
-  | + start gs201_i2c | ram: 2M
-  | | + provides | + service I2c
-  | | + config | bus_speed_hz: 400000
-  | |   + allow  | bus_address: 0x25
-  | |   + policy | label_prefix: exynos_usb_gadget | bus_address: 0x25 | max_write: 2
-  | | + route | + any-service | + parent
   | + start exynos_usb_gadget | caps: 300 | ram: 32M
   | | + provides | + service Usb_gadget
   | | + config | vendor_id:    0x18d1
@@ -62,7 +57,7 @@ option
   | |   + function | label: adb
   | | + route
   | |   + service ROM | label: dtb | + parent | label: exynos_usb_gadget-google_pixel7.dtb
-  | |   + service I2c | + child gs201_i2c
+  | |   + service I2c | + parent
   | |   + any-service | + parent
   | + start usb_adb | caps: 3000 | ram: 200M
   | | + config | name: mueslios | model: Pixel 7 | device: panther
@@ -106,6 +101,7 @@ option
   + connect
     + platform                                       | + child platform
     + dma                                            | + child platform
+    + i2c                                            | + child hsi2c13
     + fs shell                                       | + child shell_fs
     + fs model                                       | + child model   | identity: rw
     + fs report                                      | + child report

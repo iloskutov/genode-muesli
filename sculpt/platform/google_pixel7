@@ -11,7 +11,7 @@ config | rtc: yes | cpufreq: yes
   + device cp_shmem
 + policy | label_prefix: exynos_ufs | info: yes
   + device ufs
-+ policy | label_prefix: adb -> gs201_i2c | info: yes
++ policy | label_prefix: hsi2c13 | info: yes
   + device hsi2c13
 + policy | label_prefix: adb -> exynos_usb_gadget | info: yes
   + device usb

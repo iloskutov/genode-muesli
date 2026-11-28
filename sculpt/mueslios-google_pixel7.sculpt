@@ -22,8 +22,12 @@ build: driver/platform/gs201 driver/pin/gs201 driver/rtc/dummy
 build: driver/framebuffer/exynos driver/touch/ft3658 driver/keys/gs201
 build: driver/gpu/panthor
 
+# the bus of the MAX77759 (Type-C controller, PMIC) and the reset
+# (lf reset), which writes the boot mode to the PMIC
+build: driver/i2c/gs201 driver/reset/gs201
+
 # adb over USB (option adb_usb)
-build: driver/i2c/gs201 driver/usb_gadget/exynos app/usb_adb
+build: driver/usb_gadget/exynos app/usb_adb
 
 # the storage: the UFS, its partitions, Müesli's store in 'userdata'
 # (the reservation file), mke2fs and the ext4 plug-in
