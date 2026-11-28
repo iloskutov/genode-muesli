@@ -54,6 +54,13 @@
  * A UI app whose 'gpu' has no such driver is refused ('no Mesa driver for
  * <server>').
  *
+ * A named ROM or report routed to the system's report server 'report' is a
+ * channel: the file /report/channel/<name>, which one pkg reports and
+ * others read without naming each other (lf's rules route them so):
+ *
+ *       + report call_state | + child report | label: channel -> call_state
+ *       + rom    call_state | + child report | label: channel/call_state
+ *
  * With 'app: yes' (lf found an 'app' file in the
  * pkg) and its 'title' and 'color', the child goes to the catalog of the
  * UI apps instead ('apps.h'), the answer is 'done' at once: the shell
@@ -405,9 +412,33 @@ class Chacheli::Install : Noncopyable
 
 				g.tabular_node("connect", [&] {
 					c.connect.for_each([&] (Sculpt::Connection const &conn) {
-						conn.generate(g); });
+						if (!_gen_channel(g, conn))
+							conn.generate(g); });
 					_gen_mesa_driver(g, c); });
 			});
+		}
+
+		/**
+		 * A named ROM or report to the report server as its channel
+		 *
+		 * \return  false if 'conn' is no channel
+		 */
+		static bool _gen_channel(Generator &g, Sculpt::Connection const &conn)
+		{
+			bool const rom = (conn.required == Service::Type::ROM);
+			if ((!rom && conn.required != Service::Type::REPORT)
+			 || !conn.required_name.valid() || !conn.selected_service.constructed()
+			 || conn.selected_service->server != "report"
+			 || conn.selected_service->name.valid())
+				return false;
+
+			g.node(Service::node_type(conn.required), [&] {
+				g.attribute("name", conn.required_name);
+				g.node("child", [&] {
+					g.attribute("name",  "report");
+					g.attribute("label", rom ? Id("channel/",    conn.required_name)
+					                         : Id("channel -> ", conn.required_name)); }); });
+			return true;
 		}
 
 		/**

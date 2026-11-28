@@ -57,9 +57,11 @@
 # 'iloskutov_pixel7' and 'genodelabs' with the test key):
 #
 #   phone_depot    lf depot add of both users, lf depot sync iloskutov_pixel7
-#   telephony      lf depot install of telephony: it runs
 #   faenschterli   lf depot install of the shell: refused without --yes
-#                  (the permission of event -> gui), it runs with it
+#                  (the permission of event -> gui), it runs with it, before
+#                  telephony (its ROMs and reports are channels of 'report')
+#   telephony      lf depot install of telephony: it runs, its call_state
+#                  and network_state are channels (/report/channel)
 #   apps           lf depot install of phone, mesa26_gpu-softpipe and
 #                  glmark2_26: "in the launcher", both apps in
 #                  /model/catalog, glmark2's gpu and driver ROM
@@ -353,13 +355,6 @@ else
 	fail phone_depot "$ok, '$out'"
 fi
 
-out=$(secs=300 dev shell lf depot install iloskutov_pixel7/pkg/telephony 2>&1); rc=$?
-if [ $rc -eq 0 ] && grep -q "installed telephony" <<< "$out" && running telephony 30; then
-	pass telephony
-else
-	fail telephony "exit $rc, '$out'"
-fi
-
 refused=$(secs=300 dev shell lf depot install iloskutov_pixel7/pkg/faenschterli 2>&1); rc_refused=$?
 out=$(secs=300 dev shell lf depot install iloskutov_pixel7/pkg/faenschterli --yes 2>&1); rc=$?
 if [ $rc_refused -ne 0 ] && grep -q "needs the permission of event -> gui" <<< "$refused" &&
@@ -367,6 +362,15 @@ if [ $rc_refused -ne 0 ] && grep -q "needs the permission of event -> gui" <<< "
 	pass faenschterli
 else
 	fail faenschterli "exit $rc_refused/$rc, '$refused', '$out'"
+fi
+
+out=$(secs=300 dev shell lf depot install iloskutov_pixel7/pkg/telephony 2>&1); rc=$?
+channels=$(dev shell ls /report/channel 2>&1)
+if [ $rc -eq 0 ] && grep -q "installed telephony" <<< "$out" && running telephony 30 &&
+   grep -q "network_state" <<< "$channels"; then
+	pass telephony
+else
+	fail telephony "exit $rc, '$out', /report/channel: '$channels'"
 fi
 
 out=$(secs=300 dev shell lf depot install iloskutov_pixel7/pkg/phone 2>&1); rc=$?

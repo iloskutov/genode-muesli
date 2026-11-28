@@ -8,15 +8,20 @@
  * 'prepare' ('<server>' or '<server>:<name>', 'parent' for the parent):
  *
  *   <type>:<name>          the one candidate that provides a service of
- *                          the type with that name (a channel, e.g.
- *                          'rom:call_state' -> 'telephony:call_state',
- *                          'gui:focus' -> 'gui:focus')
+ *                          the type with that name ('gui:focus' ->
+ *                          'gui:focus')
  *   gui of a UI app        the shell: the one candidate of another server
  *                          than 'gui' that provides an unnamed 'gui'
  *   gui, gui:<name>        the GUI server 'gui'
  *   event                  the GUI server 'gui'
  *   rom:catalog            'model', the catalog of the UI apps
- *   report, report:<name>  'report', the reports of the system
+ *   rom:<name>             'report', a channel of the system's report
+ *                          server ('call_state', 'network_state', ...:
+ *                          a pkg reports it as 'report:<name>', chacheli/
+ *                          install.h), so that no pkg depends on another
+ *                          one or on a driver
+ *   report, report:<name>  'report', the reports of the system, a named
+ *                          one as a channel
  *   fs:modem_img           'modem_fw', the modem's firmware partition
  *                          (option modem)
  *   fs, fs:<name>          'default_fs_rw', the file system in use
@@ -118,6 +123,7 @@ namespace Loeffeli::Autoroute {
 
 		if (type == "event")                       return server_is("gui");
 		if (type == "rom" && label == "catalog")   return server_is("model");
+		if (type == "rom" && label.length() > 1)   return server_is("report");
 		if (type == "report")                      return server_is("report");
 		if (type == "fs" && label == "modem_img")  return server_is("modem_fw");
 		if (type == "fs")                          return server_is("default_fs_rw");

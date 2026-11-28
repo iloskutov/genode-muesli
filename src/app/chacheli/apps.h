@@ -18,8 +18,8 @@
  * The shell (Fänschterli with 'apps: names') reads the catalog as ROM
  * and shows the apps; a tap makes it report the names of the apps that
  * shall run, at the path 'apps_report' of /model/manager below /report
- * (default 'faenschterli/faenschterli/apps', the shell's pkg installed
- * under its name):
+ * (default 'channel/apps', the shell's report 'apps' as a channel,
+ * 'install.h'):
  *
  *   apps
  *   + app phone
@@ -64,7 +64,7 @@ class Chacheli::Apps : Noncopyable
 		Allocator   &_alloc;
 		Sculpt::Vfs &_vfs;
 
-		Path _report_path { "/report/faenschterli/faenschterli/apps" };
+		Path _report_path { "/report/channel/apps" };
 
 		char _buf[32*1024] { };
 

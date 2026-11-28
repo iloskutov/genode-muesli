@@ -413,7 +413,7 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 void Chacheli::Main::_handle_manager(Node const &manager)
 {
 	_apps.report_path(manager.attribute_value("apps_report",
-		Apps::Path("faenschterli/faenschterli/apps")));
+		Apps::Path("channel/apps")));
 
 	Storage::Name const server =
 		manager.attribute_value("block_server", Storage::Name("part_block"));
