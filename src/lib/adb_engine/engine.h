@@ -16,7 +16,9 @@
  * gets a child of its own (shells.h, the config's <shell> template). A
  * shell,v2 stream carries packets: input as STDIN, output as STDOUT, the
  * exit value as EXIT before CLSE (logcat on a v2 stream too); a v1 stream
- * carries raw bytes and ends with CLSE. Other streams are refused (CLSE).
+ * carries raw bytes and ends with CLSE. "reboot:" and "reboot:bootloader"
+ * (adb reboot) run the shell command "lf reboot [bootloader] --yes".
+ * Other streams are refused (CLSE).
  * One WRTE per stream waits for the host's OKAY. Config attributes 'name',
  * 'model', 'device': the ro.product.* values of the banner.
  *
@@ -628,6 +630,21 @@ class Adb::Engine
 				_open_shell(h, service);
 				return;
 			case Service::REBOOT:
+			{
+				Text const mode(Genode::Cstring(service.command, service.command_len));
+				if (mode.length() > 1 && mode != "bootloader")
+					break;
+
+				Text const command("lf reboot", mode.length() > 1 ? " " : "", mode, " --yes");
+				Genode::log("reboot for the host (\"", name, "\")");
+
+				Service shell = service;
+				shell.kind        = Service::SHELL;
+				shell.command     = command.string();
+				shell.command_len = command.length() - 1;
+				_open_shell(h, shell);
+				return;
+			}
 			case Service::OTHER:
 				break;
 			}

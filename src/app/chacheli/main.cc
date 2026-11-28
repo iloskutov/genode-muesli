@@ -53,6 +53,12 @@
  * /model/deploy and, with Sculpt's depot_remove, its pkg from the depot,
  * the request 'clean' every pkg no child uses ('uninstall.h').
  *
+ * Reboot: the request 'reboot' leaves the partition in use as 'use' of "ram"
+ * does, so that no file system of it is mounted any more, and then writes
+ * Sculpt's system state /model/system with 'state: reset' and the
+ * request's 'name' as 'reason' ("bootloader": into fastboot), which the
+ * board's reset driver acts on. It is answered 'done' just before.
+ *
  * The binary includes sculpt_manager sources (Genode Labs, AGPL-3) and is
  * distributed under the AGPL-3 as a whole.
  */
@@ -263,6 +269,14 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 	Request::Message _timeout_message();
 	Answer           _install_refusal();
 
+	/* reason of a requested reboot, which waits for the storage to be left */
+	using Reboot_reason = Request::Name;
+
+	Constructible<Reboot_reason> _reboot { };
+
+	Answer _start_reboot(Reboot_reason const &);
+	void   _write_reboot(Reboot_reason const &);
+
 	void _update_timer()
 	{
 		bool const job = _format_job.constructed() || _use_job.constructed()
@@ -342,6 +356,9 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 
 		if (request.action == "phone_data_check")
 			return _start_phone_data(true);
+
+		if (request.action == "reboot")
+			return _start_reboot(request.name);
 
 		return { State::FAILED, { "unknown action: ", request.action } };
 	}
@@ -752,6 +769,14 @@ void Chacheli::Main::_end_use(bool ok)
 	if (!job.requested)
 		return;
 
+	if (_reboot.constructed()) {
+		Reboot_reason const reason = *_reboot;
+		_reboot.destruct();
+		_requests.finish({ State::DONE, "rebooting" });
+		_write_reboot(reason);
+		return;
+	}
+
 	if (ok)
 		_requests.finish({ State::DONE, { "using ", job.partition } });
 	else
@@ -980,6 +1005,50 @@ Chacheli::Request::Answer Chacheli::Main::_install_refusal()
 		return { State::FAILED, "chacheli busy" };
 
 	return { State::RUNNING, { } };
+}
+
+
+/**
+ * Reboot the device, after leaving the partition in use
+ */
+Chacheli::Request::Answer Chacheli::Main::_start_reboot(Reboot_reason const &reason)
+{
+	if (reason.length() > 1 && reason != "bootloader")
+		return { State::FAILED, { "unknown reboot reason: ", reason } };
+
+	if (_use_job.constructed() || _format_job.constructed())
+		return { State::FAILED, "chacheli busy" };
+
+	if (_storage.used() == "ram") {
+		_write_reboot(reason);
+		return { State::DONE, "rebooting" };
+	}
+
+	Answer const answer = _start_use("ram", true);
+	if (answer.state != State::RUNNING)
+		return answer;
+
+	_reboot.construct(reason);
+	return { State::RUNNING, "accepted, leaving the storage" };
+}
+
+
+void Chacheli::Main::_write_reboot(Reboot_reason const &reason)
+{
+	log("reboot", reason.length() > 1 ? Reboot_reason(" (", reason, ")") : Reboot_reason());
+
+	try {
+		New_file file { _vfs._root, "/model/system", { } };
+
+		Request::Message const content {
+			"system | managed: yes | state: reset",
+			reason.length() > 1 ? Request::Message(" | reason: ", reason) : Request::Message(),
+			"\n-\n" };
+
+		if (file.append(content.string(), content.length() - 1) != New_file::Append_result::OK)
+			warning("reboot: write error on /model/system");
+	}
+	catch (...) { warning("reboot: cannot write /model/system"); }
 }
 
 
