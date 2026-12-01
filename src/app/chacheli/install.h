@@ -34,19 +34,22 @@
  * as 'pkg too long'), which lf compares with the one it sent.
  *
  * 'deploy | pkg | name | ram | caps | priority' with sub nodes
- * '+ route <requirement> | candidate: <id>' (one per requirement) appends
+ * '+ route <requirement> | candidate: <id>' (one per requirement, with
+ * 'path: /<dir>' a directory of a file system, the route's
+ * 'prepend_resource' as the Leitzentrale's choice of a directory) appends
  * the child to /model/deploy as 'launch_construction' does:
  *
  *   + child muesli_hello | pkg: mueslitest/pkg/muesli_hello/2026-10-24-a | priority: default
  *     + connect
  *       + fs data | + child default_fs_rw
  *
- * ('ram'/'caps' only if they differ from the pkg's; no affinity, cpu_placer
- * places the threads). A Mesa app's driver, the ROM 'mesa26_gpu.lib.so',
- * follows its 'gpu', so that the two always match: it comes from the GPU
- * server if that one provides ROMs (the pkg 'mesa26_gpu-softpipe', with a
- * dummy GPU), else from the child that provides ROMs and routes its own
- * Gpu to that server (the pkg 'mesa26_gpu-panfrost' of 'panthor_gpu'):
+ * ('ram'/'caps' only if they differ from the pkg's; no affinity,
+ * cpu_placer places the threads). A Mesa app's driver, the ROM
+ * 'mesa26_gpu.lib.so', follows its 'gpu', so that the two always match: it
+ * comes from the GPU server if that one provides ROMs (the pkg
+ * 'mesa26_gpu-softpipe', with a dummy GPU), else from the child that
+ * provides ROMs and routes its own Gpu to that server (the pkg
+ * 'mesa26_gpu-panfrost' of 'panthor_gpu'):
  *
  *       + gpu                   | + child panthor_gpu
  *       + rom mesa26_gpu.lib.so | + child mesa26_gpu-panfrost
@@ -112,6 +115,16 @@ namespace Chacheli {
 
 class Chacheli::Install : Noncopyable
 {
+	/* whether 'path' has a '..' */
+	static bool _has_dotdot(Sculpt::Path const &path)
+	{
+		char const *p = path.string();
+		for (; *p; p++)
+			if (p[0] == '.' && p[1] == '.')
+				return true;
+		return false;
+	}
+
 	public:
 
 		using Answer  = Request::Answer;
@@ -702,9 +715,11 @@ class Chacheli::Install : Noncopyable
 
 				Id const req = _requirement_id(conn);
 				Id candidate { };
+				Sculpt::Path path { };
 				node.for_each_sub_node("route", [&] (Node const &route) {
-					if (route.attribute_value("name", Id()) == req)
-						candidate = route.attribute_value("candidate", Id()); });
+					if (route.attribute_value("name", Id()) == req) {
+						candidate = route.attribute_value("candidate", Id());
+						path      = route.attribute_value("path", Sculpt::Path()); } });
 
 				if (!candidate.valid()) {
 					refusal = Message("no route for ", req);
@@ -718,8 +733,20 @@ class Chacheli::Install : Noncopyable
 						conn.selected_service_id = candidate;
 					} });
 
-				if (!conn.selected_service.constructed())
+				if (!conn.selected_service.constructed()) {
 					refusal = Message("unknown candidate ", candidate, " for ", req);
+					return;
+				}
+
+				/* a directory of a file system, as the Leitzentrale's */
+				if (path.length() > 1) {
+					if (conn.selected_service->type != Service::Type::FS)
+						refusal = Message("a directory for ", req, ", not a file system");
+					else if (path.string()[0] != '/' || _has_dotdot(path))
+						refusal = Message("invalid directory ", path, " for ", req);
+					else
+						conn.selected_path = path;
+				}
 			});
 			if (refusal.valid())
 				return { State::FAILED, refusal };

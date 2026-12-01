@@ -6,7 +6,7 @@
  *   lf depot install <user>/pkg/<name>[/<version>] [--name <n>]
  *                    [--route <requirement>=<candidate>]... [--ram <n>[KMG]]
  *                    [--caps <n>] [--priority driver|media|default|bg]
- *                    [--yes]
+ *                    [--title <t>] [--yes]
  *
  * The Leitzentrale's "+ install" as a command, two requests to Chacheli
  * (chacheli/install.h): 'prepare' downloads the pkg if needed and answers
@@ -16,14 +16,18 @@
  * file (in the depot, /data/depot/<pkg>/app: 'app | title: Phone | color:
  * #43a047') is a UI app: 'deploy' carries 'app: yes' with the title and the
  * colour, Chacheli puts the child into the catalog of the shell's launcher
- * instead, and lf prints 'installed <name> in the launcher'.
+ * instead, and lf prints 'installed <name> in the launcher'. '--title'
+ * gives the app another title than its 'app' file (two VMs of one pkg).
  *
  * Without a version lf takes the newest one of the provider's index. Per
  * requirement ('fs:data', 'gui', ...): a '--route' flag names the
- * candidate (exit 2 if the pkg has no such requirement or the requirement
- * no such candidate, with the valid names); without a flag the rules of
- * 'autoroute.h' choose, else a single candidate is taken, several are
- * offered as numbered list on a terminal and refused without one (exit 1,
+ * candidate, for a file system with a directory as '<candidate>:/<dir>'
+ * (the route's 'prepend_resource', as the Leitzentrale's choice of a
+ * directory; lf makes the directory in /data if the candidate is
+ * 'default_fs_rw'); exit 2 if the pkg has no such requirement or the
+ * requirement no such candidate, with the valid names; without a flag the
+ * rules of 'autoroute.h' choose, else a single candidate is taken, several
+ * are offered as numbered list on a terminal and refused without one (exit 1,
  * 'requirement <r> has several candidates: <ids>; use --route <r>=<id>'),
  * none fails ('no service for <r>'). On a terminal lf asks before the
  * deploy unless '--yes' is given, and marks the routes the rules chose
@@ -66,7 +70,7 @@ namespace Loeffeli::Install {
 	static constexpr char const *synopsis =
 		"lf depot install <user>/pkg/<name>[/<version>] [--name <n>] "
 		"[--route <requirement>=<candidate>]... [--ram <n>[KMG]] [--caps <n>] "
-		"[--priority driver|media|default|bg] [--yes]";
+		"[--priority driver|media|default|bg] [--title <t>] [--yes]";
 
 	using Id   = Genode::String<100>;
 	using Info = Genode::String<64>;
@@ -87,6 +91,7 @@ namespace Loeffeli::Install {
 		unsigned  count  { 0 };
 		Candidate candidates[MAX_CANDIDATES] { };
 		int       chosen { -1 };  /* index, -1 if none */
+		Path      dir    { };     /* directory of a file system, '/...' */
 		bool      ruled  { false }; /* chosen by the rules ('autoroute.h') */
 	};
 
@@ -246,10 +251,11 @@ inline int Loeffeli::Depot::install(Args &args)
 	using namespace Install;
 
 	char const *name = nullptr, *ram = nullptr, *caps = nullptr,
-	           *priority = nullptr;
+	           *priority = nullptr, *title_arg = nullptr;
 
 	if (!args.option("--name", name) || !args.option("--ram", ram)
-	 || !args.option("--caps", caps) || !args.option("--priority", priority))
+	 || !args.option("--caps", caps) || !args.option("--priority", priority)
+	 || !args.option("--title", title_arg))
 		return usage(Install::synopsis);
 
 	char const *routes[MAX_ROUTES] { };
@@ -274,6 +280,7 @@ inline int Loeffeli::Depot::install(Args &args)
 
 	if ((name && !valid_child_name(name)) || (ram && !valid_ram(ram))
 	 || (caps && !digits(caps, strlen(caps)))
+	 || (title_arg && (!title_arg[0] || strlen(title_arg) >= 64 || strchr(title_arg, '"')))
 	 || (priority && strcmp(priority, "driver") && strcmp(priority, "media")
 	              && strcmp(priority, "default") && strcmp(priority, "bg")))
 		return usage(Install::synopsis);
@@ -364,6 +371,8 @@ inline int Loeffeli::Depot::install(Args &args)
 			color = node.attribute_value("color", Genode::String<64>());
 		}
 	}
+	if (title_arg)
+		title = Genode::String<64>(title_arg);
 
 	char list[1024];
 
@@ -371,7 +380,11 @@ inline int Loeffeli::Depot::install(Args &args)
 	for (unsigned i = 0; i < num_routes; i++) {
 		char const * const eq = strchr(routes[i], '=');
 		Id const req(Genode::Cstring(routes[i], size_t(eq - routes[i])));
-		Id const cand(eq + 1);
+
+		/* '<candidate>:/<dir>': a directory of a file system */
+		char const * const dir = strstr(eq + 1, ":/");
+		Id const cand = dir ? Id(Genode::Cstring(eq + 1, size_t(dir - (eq + 1))))
+		                    : Id(eq + 1);
 
 		Requirement *r = nullptr;
 		for (unsigned j = 0; j < prepared.count; j++)
@@ -398,6 +411,14 @@ inline int Loeffeli::Depot::install(Args &args)
 			fprintf(stderr, "unknown candidate %s for %s; candidates: %s\n",
 			        cand.string(), req.string(), r->count ? list : "none");
 			return USAGE;
+		}
+
+		if (dir) {
+			if (r->type != "fs" || strstr(dir + 1, "..") || !dir[2]) {
+				fprintf(stderr, "a directory only for a file system: %s\n", routes[i]);
+				return USAGE;
+			}
+			r->dir = Path(dir + 1);
 		}
 	}
 
@@ -498,7 +519,8 @@ inline int Loeffeli::Depot::install(Args &args)
 		       caps ? caps : prepared.caps.string());
 		for (unsigned i = 0; i < prepared.count; i++) {
 			Requirement const &r = prepared.requirements[i];
-			printf("  %s -> %s%s\n", r.id.string(), r.candidates[r.chosen].id.string(),
+			printf("  %s -> %s%s%s%s\n", r.id.string(), r.candidates[r.chosen].id.string(),
+			       r.dir.length() > 1 ? ":" : "", r.dir.string(),
 			       r.ruled && Autoroute::permission(r.type) ? "  (permission)" : "");
 		}
 		printf("install? [y/N] ");
@@ -506,6 +528,14 @@ inline int Loeffeli::Depot::install(Args &args)
 		char line[16] { };
 		if (!fgets(line, sizeof(line), stdin) || (line[0] != 'y' && line[0] != 'Y'))
 			return failed("not installed");
+	}
+
+	/* the directories of the file system in use (/data) */
+	for (unsigned i = 0; i < prepared.count; i++) {
+		Requirement const &r = prepared.requirements[i];
+		if (r.dir.length() > 1 && r.candidates[r.chosen].id == "default_fs_rw"
+		 && !make_dirs(Path("/data", r.dir).string()))
+			return failed("cannot make the directory /data", r.dir.string());
 	}
 
 	/* deploy */
@@ -529,7 +559,9 @@ inline int Loeffeli::Depot::install(Args &args)
 				Requirement const &r = prepared.requirements[i];
 				g.node("route", [&] {
 					g.attribute("name",      r.id);
-					g.attribute("candidate", r.candidates[r.chosen].id); });
+					g.attribute("candidate", r.candidates[r.chosen].id);
+					if (r.dir.length() > 1)
+						g.attribute("path", r.dir); });
 			} },
 		deploy_s, message, [] (Node const &) { }) != OK)
 		return failed(message.string());

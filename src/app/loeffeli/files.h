@@ -21,7 +21,9 @@
 #include <os/hid_edit.h>
 
 /* libc includes */
+#include <errno.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +33,28 @@
 #include <args.h>
 
 namespace Loeffeli {
+
+	/**
+	 * Make directory 'path' and its parents, as 'mkdir -p'
+	 */
+	static inline bool make_dirs(char const *path)
+	{
+		char buf[256];
+		if (strlen(path) >= sizeof(buf))
+			return false;
+		strcpy(buf, path);
+		for (char *p = buf + 1; ; p++) {
+			bool const end = (*p == 0);
+			if (*p == '/' || end) {
+				*p = 0;
+				if (mkdir(buf, 0700) != 0 && errno != EEXIST)
+					return false;
+				if (end)
+					return true;
+				*p = '/';
+			}
+		}
+	}
 
 	using Genode::Node;
 	using Genode::Span;
