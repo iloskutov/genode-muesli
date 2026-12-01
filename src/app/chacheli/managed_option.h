@@ -29,7 +29,7 @@
  * sculpt_manager/storage.cc), to ram_fs from the start or to the
  * file-system child of the partition P in use ('storage'):
  *
- *   + child P.fs | binary: vfs | ram: 32M | caps: 300
+ *   + child P.fs | binary: vfs | ram: 64M | caps: 300
  *     + provides | + fs
  *     + config
  *       + vfs
@@ -188,7 +188,13 @@ class Chacheli::Managed_option : Noncopyable
 			g.node("child", [&] {
 				g.attribute("name",   Name(partition, ".fs"));
 				g.attribute("binary", "vfs");
-				g.attribute("ram",    "32M");
+
+				/*
+				 * 32M was not enough after a journal replay with VM disk
+				 * images of a GiB in the store: the ext4 plug-in asked for
+				 * more, which no one answers, and blocked the storage
+				 */
+				g.attribute("ram",    "64M");
 				g.attribute("caps",   300);
 
 				g.node("provides", [&] { g.node("fs"); });
