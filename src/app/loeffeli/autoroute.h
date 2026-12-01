@@ -33,13 +33,16 @@
  *                          Mesa pkg 'mesa26_gpu-panfrost'; the app's driver
  *                          ROM follows its gpu (chacheli/install.h), on the
  *                          CPU with '--route gpu=mesa26_gpu-softpipe'
+ *   vm                     'parent', the virtualization of core (for a
+ *                          VMM)
+ *   nic                    'network', the NIC router of the base image
  *
  * A rule whose candidate is not there leaves the requirement to the
  * single candidate, a question on a terminal, or a refusal.
  *
- * The servers 'gui', 'model', 'report', 'default_fs_rw' and 'rtc' are
- * those of the base image (options muesli, muesli_gui, managed, board),
- * 'modem_fw' and 'pixel_modem' those of the option modem.
+ * The servers 'gui', 'model', 'report', 'default_fs_rw', 'network' and
+ * 'rtc' are those of the base image (options muesli, muesli_gui, managed,
+ * board), 'modem_fw' and 'pixel_modem' those of the option modem.
  *
  * A route of the types below gives a pkg access to input, the screen's
  * content, or hardware: chosen by a rule, it is a permission that the
@@ -131,6 +134,8 @@ namespace Loeffeli::Autoroute {
 		if (type == "rtc")                         return server_is("rtc");
 
 		if (type == "gpu")                         return server_is("panthor_gpu");
+		if (type == "vm")                          return server_is("parent");
+		if (type == "nic")                         return server_is("network");
 
 		return -1;
 	}
