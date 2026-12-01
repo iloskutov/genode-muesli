@@ -1,8 +1,8 @@
 config | rtc: yes | cpufreq: yes
-+ dvfs | domain: mif   | khz: 3172000
-+ dvfs | domain: int   | khz: 533000
-+ dvfs | domain: g3d   | khz: 848000
-+ dvfs | domain: g3dl2 | khz: 996000
++ dvfs | domain: mif   | khz: 2379000
++ dvfs | domain: int   | khz: 400000
++ dvfs | domain: g3d   | khz: 636000
++ dvfs | domain: g3dl2 | khz: 747000
 + policy | label_prefix: gs201_pio | info: yes
   + device gpio_alive
   + device gpio_far_alive
