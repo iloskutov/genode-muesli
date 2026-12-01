@@ -72,14 +72,9 @@ option
   + provides | + fs
   + connect | + fs | + child default_fs_rw
 
-+ child depot_rom | binary: cached_fs_rom | ram: 64M | caps: 200 | version: 1
-  + config
-  + provides | + rom
-  + connect
-    + fs | + child depot
-    + rm | + parent
-
-+ child dynamic_depot_rom | binary: fs_rom | ram: 8M | caps: 200 | version: 1
++ child depot_rom | binary: fs_rom | ram: 256M | caps: 600 | version: 1
+  . not cached_fs_rom as in Sculpt: archives are replaced under their
+  . version (development), a start must read the installed files
   + config
   + provides | + rom
   + connect
