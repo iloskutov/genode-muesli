@@ -1,0 +1,91 @@
+#
+# The launcher of goa-packages (vm_launcher) runs the Linux guest of the
+# Waydroid VM (Yocto layer meta-waydroid-vm) as its description says: a VM
+# directory (a vfs server) with the kernel, the read-only rootfs as disk
+# 'vda' and the description 'vm'. Boots with 'init=/bin/sh': passes once
+# the guest's kernel mounted the rootfs from the disk and runs the shell.
+#
+#   goa export -C ../goa-packages/vm_launcher
+#   cd build/arm_v8a && make run/vm_launcher_linux KERNEL=hw BOARD=virt_qemu_arm_v8a
+#
+# WAYDROID_DEPLOY names the image directory of the Yocto build (default
+# ../waydroid_linux/build/tmp/deploy/images/waydroid-vm-arm64 next to the
+# Genode tree).
+#
+
+assert {[have_spec arm_v8a]}
+
+source [genode_dir]/repos/muesli/run/vmm_guest.inc
+
+proc env_or { name default } {
+	return [expr {[info exists ::env($name)] ? $::env($name) : $default}] }
+
+set deploy [env_or WAYDROID_DEPLOY [genode_dir]/../waydroid_linux/build/tmp/deploy/images/waydroid-vm-arm64]
+
+foreach file { Image waydroid-vm-image-waydroid-vm-arm64.rootfs.ext4 } {
+	if {![file exists $deploy/$file]} {
+		puts stderr "Error: no $deploy/$file (WAYDROID_DEPLOY)"
+		exit 1 } }
+
+build [concat {core init lib/ld timer lib/sandbox server/vfs server/fs_rom
+               server/vfs_block server/log_terminal} [vmm_libs]]
+
+create_boot_directory
+vmm_guest_import
+import_from_depot iloskutov_pixel7/src/vm_launcher/[goa_version vm_launcher]
+
+install_config {
+config
++ parent-provides
+  + service ROM
+  + service IRQ
+  + service IO_MEM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+  + service VM
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start vm_fs | ram: 8M
+  + binary vfs
+  + provides | + service File_system
+  + config
+    + vfs
+      + rom Image
+      + rom rootfs.ext4
+      + inline vm
+        : vm | ram: 384M | cpus: 1
+        : + kernel  | file: Image
+        : + cmdline | value: root=/dev/vda ro console=hvc0 init=/bin/sh
+        : + disk vda | file: rootfs.ext4
+        : + console hvc0
+        : -
+    + default-policy | root: / | writeable: no
+  + route | + any-service | + parent
+
++ start vm_launcher | caps: 6000 | ram: 900M
+  + config | description: /vm/vm
+    + vfs | + dir vm | + fs | label: vm -> /
+  + route
+    + service File_system | + child vm_fs
+    + service Timer       | + child timer
+    + any-service         | + parent
+-}
+
+exec cp -fL --remove-destination $deploy/Image bin/Image
+exec cp -fL --remove-destination $deploy/waydroid-vm-image-waydroid-vm-arm64.rootfs.ext4 bin/rootfs.ext4
+build_boot_image [list {*}[build_artifacts] Image rootfs.ext4]
+exec rm -f bin/Image bin/rootfs.ext4
+
+append qemu_args " -nographic"
+
+run_genode_until {Run /bin/sh as init process} 900
+if {![regexp {Mounted root \(ext4 filesystem\) readonly on device} $output]} {
+	puts stderr "Error: the rootfs was not mounted from the disk"
+	exit 1 }

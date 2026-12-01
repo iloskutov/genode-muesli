@@ -1,0 +1,65 @@
+#
+# The launcher of goa-packages (vm_launcher) runs the bare-metal guest
+# 'smoke' as its description says: a VM directory (a vfs server) with the
+# guest's image and the description 'vm' (kernel, console). Passes if the
+# guest passes and switches itself off.
+#
+#   goa export -C ../goa-packages/vm_launcher
+#   cd build/arm_v8a && make run/vm_launcher KERNEL=hw BOARD=virt_qemu_arm_v8a
+#
+
+assert {[have_spec arm_v8a]}
+
+source [genode_dir]/repos/muesli/run/vmm_guest.inc
+
+set test smoke
+
+build [concat {core init lib/ld timer lib/sandbox server/vfs server/fs_rom
+               server/vfs_block server/log_terminal} [vmm_libs]]
+
+create_boot_directory
+vmm_guest_import
+import_from_depot iloskutov_pixel7/src/vm_launcher/[goa_version vm_launcher]
+
+install_config [string cat {
+config
++ parent-provides} [vmm_guest_parent_provides] {
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start vm_fs | ram: 8M
+  + binary vfs
+  + provides | + service File_system
+  + config
+    + vfs
+      + rom vm_guest_} $test {
+      + inline vm
+        : vm | ram: 64M | cpus: 1
+        : + kernel | file: vm_guest_} $test {
+        : + console hvc0
+        : -
+    + default-policy | root: / | writeable: no
+  + route | + any-service | + parent
+
++ start vm_launcher | caps: 6000 | ram: 400M
+  + config | description: /vm/vm
+    + vfs | + dir vm | + fs | label: vm -> /
+  + route
+    + service File_system | + child vm_fs
+    + service Timer       | + child timer
+    + any-service         | + parent
+-}]
+
+vmm_guest_build $test
+build_boot_image [list {*}[build_artifacts] vm_guest_$test]
+
+append qemu_args " -nographic"
+
+run_genode_until {\[init -> vm_launcher -> vmm\] guest: system off} 60
+if {![regexp "vm_guest $test: PASS" $output]} {
+	puts stderr "Error: vm_guest $test did not pass"
+	exit 1 }
