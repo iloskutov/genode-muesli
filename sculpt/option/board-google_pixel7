@@ -1,8 +1,10 @@
 option
 
-+ child platform | binary: gs201_platform | ram: 2M | caps: 200 | priority: driver | managing_system: yes
++ child platform | binary: gs201_platform | ram: 8M | caps: 200 | priority: driver | managing_system: yes
   . also the wall clock: the PMIC's RTC (rtc: yes of sculpt/platform) and
-  . the clocks of the CPU clusters as cpu_placer asks (cpufreq: yes)
+  . the clocks of the CPU clusters as cpu_placer asks (cpufreq: yes);
+  . memory, bus and GPU at fixed rates ('dvfs' nodes, their maximum for
+  . now: left alone, the boot loader leaves them at their lowest)
   + provides
     + platform
     + dma
@@ -22,7 +24,8 @@ option
   . in the demos (run/pixel_board.inc 'pixel_cpu_placer_node'): the classes
   . with the capacities measured on the phone, the clusters of the platform
   . driver; it sees all threads (TRACE 'global') and moves them through
-  . core's Cpu_control
+  . core's Cpu_control; 'boost' for the latency-bound work: the storage
+  . chain and the VM waydroid (its vCPUs, disks, GPU)
   + config | period_ms: 20 | placement_periods: 5 | cpufreq: yes | load_log_ms: 10000
     + class | name: little | cpus: 0-3 | capacity: 367  | max_khz: 1803000
     + class | name: mid    | cpus: 4-5 | capacity: 846  | max_khz: 2348000
@@ -31,6 +34,11 @@ option
     + cluster | id: 3 | floor_khz: 400000 | ceiling_khz: 2348000 | blind_ceiling_khz: 1999000
     + cluster | id: 4 | floor_khz: 500000 | ceiling_khz: 2850000 | blind_ceiling_khz: 2048000
     + component | label_prefix: | policy: performance
+    + component | label_prefix: exynos_ufs   | policy: performance | boost: yes
+    + component | label_prefix: part_block   | policy: performance | boost: yes
+    + component | label_prefix: extent_block | policy: performance | boost: yes
+    + component | label_prefix: store.fs     | policy: performance | boost: yes
+    + component | label_prefix: waydroid ->  | policy: performance | boost: yes
   + connect
     + trace       | + parent | label: global
     + cpu_control | + parent
@@ -169,9 +177,11 @@ option
     + report | + child report
     + rom    | + parent
 
-+ child exynos_fb | binary: exynos_fb | ram: 96M | caps: 500 | priority: driver
++ child exynos_fb | binary: exynos_fb | ram: 128M | caps: 500 | priority: driver
   . the panel, 1080x2400; on or off as the lock screen reports it (report
-  . "display" of lock, option muesli_gui), as in the phone demo
+  . "display" of lock, option muesli_gui), as in the phone demo; the
+  . display reads gui's capture buffers through the display SysMMU (two
+  . capture sessions: 32M more RAM; 'dma_import' of sculpt/platform)
   + connect
     + rom config  | + child report | label: lock/display
     + platform    | + child platform
@@ -204,7 +214,7 @@ option
     + fs  | + child store.fs | prepend_resource: /proprietary/firmware
     + rom | + parent
 
-+ child panthor_gpu | binary: panthor_gpu | ram: 512M | caps: 800 | priority: driver
++ child panthor_gpu | binary: panthor_gpu | ram: 1536M | caps: 6000 | priority: driver
   . the Mali-G710 (repos/pixel/src/driver/gpu/panthor, as in the scenario
   . glmark2_mali_pixel there): the Gpu sessions of the Mesa pkg
   . 'mesa26_gpu-panfrost'. Its firmware is a file of the store: the

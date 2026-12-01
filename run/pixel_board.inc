@@ -159,7 +159,7 @@ proc pixel_platform_node { drivers } {
 			append policies "      + device $device\n" } }
 
 	return [string cat {
-+ start platform | caps: 200 | ram: 2M | managing_system: yes
++ start platform | caps: 200 | ram: 8M | managing_system: yes
   + binary gs201_platform
   + provides
     + service Platform

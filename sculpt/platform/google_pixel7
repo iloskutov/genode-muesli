@@ -1,4 +1,8 @@
 config | rtc: yes | cpufreq: yes
++ dvfs | domain: mif   | khz: 3172000
++ dvfs | domain: int   | khz: 533000
++ dvfs | domain: g3d   | khz: 848000
++ dvfs | domain: g3dl2 | khz: 996000
 + policy | label_prefix: gs201_pio | info: yes
   + device gpio_alive
   + device gpio_far_alive
@@ -18,11 +22,11 @@ config | rtc: yes | cpufreq: yes
   + device usb_phy
 + policy | label_prefix: wifi | info: yes
   + device pcie1
-+ policy | label_prefix: exynos_fb | info: yes
++ policy | label_prefix: exynos_fb | info: yes | dma_import: yes
   + device dpu
   + device dsim0
 + policy | label_prefix: ft3658_touch | info: yes
   + device spi0
-+ policy | label_prefix: panthor_gpu | info: yes
++ policy | label_prefix: panthor_gpu | info: yes | dma_import: yes
   + device gpu
 -
