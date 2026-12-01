@@ -17,9 +17,12 @@
  * (performance.h), pins the threads of the policy "pin", and moves them
  * through the TRACE session. A class's capacity is the one at its thermal
  * cap, and the cluster a thread moves to is raised in the same period to
- * the clock the thread needs there. No session of another component goes
- * through the placer. Optionally it reports the load of each CPU and its
- * busiest threads per placement ('cpu_load').
+ * the clock the thread needs there. A cluster runs at its ceiling while a
+ * thread of a 'boost' node was busy in the last placement window: the work
+ * of a driver or a vCPU waits on each hop of a request, its busy share stays
+ * low at any clock (Linux boosts for I/O wait). No session of another
+ * component goes through the placer. Optionally it reports the load of
+ * each CPU and its busiest threads per placement ('cpu_load').
  */
 
 /*
@@ -195,6 +198,7 @@ struct Cpu_placer::Main
 	bool     _log_moves         { false };
 	unsigned _load_log_ms       { 0 };
 	uint64_t _load_logged_ms    { 0 };
+	unsigned _boost_permille    { 20 }; /* busy share that boosts */
 	unsigned _moves             { 0 };  /* since the last load log */
 	unsigned _requests          { 0 };  /* clock requests since then */
 
@@ -218,6 +222,7 @@ struct Cpu_placer::Main
 		unsigned               requested { 0 };
 		unsigned               sent      { 0 };   /* last request reported */
 		unsigned               move_floor_khz { 0 };  /* this period */
+		bool                   boosted   { false };   /* this placement window */
 	};
 
 	Cluster_state           _clusters[Cpufreq::MAX_CLUSTERS] { };
@@ -261,6 +266,7 @@ struct Cpu_placer::Main
 
 	void _handle_config();
 	void _handle_period();
+	void _update_boost();
 	void _find_own_label();
 	void _plan();
 	bool _move(Threads::Entry &, unsigned cpu);
@@ -308,6 +314,7 @@ void Cpu_placer::Main::_handle_config()
 	_log_moves         = config.attribute_value("log_moves", _verbose);
 	_load_threads      = config.attribute_value("load_report_threads", 3U);
 	_load_log_ms       = config.attribute_value("load_log_ms", 0U);
+	_boost_permille    = config.attribute_value("boost_percent", 2U)*10;
 
 	_cpufreq.conditional(config.attribute_value("cpufreq", false), _env, "cpufreq");
 	if (_cpufreq.constructed())
@@ -583,6 +590,21 @@ void Cpu_placer::Main::_parse_cpufreq()
 }
 
 
+void Cpu_placer::Main::_update_boost()
+{
+	for (Cluster_state &state : _clusters)
+		state.boosted = false;
+
+	_threads.for_each([&] (Threads::Entry const &e) {
+		if (!e.boost || !e.valid || e.busy < _boost_permille)
+			return;
+		unsigned const index = _cluster_index(e.cpu);
+		if (index < Cpufreq::MAX_CLUSTERS)
+			_clusters[index].boosted = true;
+	});
+}
+
+
 void Cpu_placer::Main::_govern_clocks()
 {
 	if (!_cpufreq.constructed() || !_request_reporter.constructed())
@@ -629,6 +651,10 @@ void Cpu_placer::Main::_govern_clocks()
 		/* a thread just moved here needs its clock now */
 		if (move_floor > limits.floor_khz)
 			limits.floor_khz = min(move_floor, limits.ceiling_khz);
+
+		/* a boosted thread was busy here: the ceiling (the thermal cap) */
+		if (state.boosted)
+			limits.floor_khz = limits.ceiling_khz;
 
 		Cpufreq::Decision const d =
 			Cpufreq::decide(state.hold, cluster, load, limits, _tuning, now_ms);
@@ -739,6 +765,7 @@ void Cpu_placer::Main::_handle_period()
 	if (placement) {
 		_threads.update(_times, _config.node(), _classes, _params.saturated_percent*10);
 		_plan();
+		_update_boost();
 	}
 
 	_govern_clocks();

@@ -57,6 +57,7 @@ void Threads::_apply_config(Entry &e, Node const &config)
 
 	Policy   policy = Policy::NONE;
 	unsigned pin    = 0;
+	bool     boost  = false;
 
 	config.for_each_sub_node("component", [&] (Node const &node) {
 
@@ -65,12 +66,14 @@ void Threads::_apply_config(Entry &e, Node const &config)
 
 		policy = policy_of(node.attribute_value("policy", Name("none")), Policy::NONE);
 		pin    = node.attribute_value("xpos", 0U);
+		boost  = node.attribute_value("boost", false);
 
 		node.for_each_sub_node("thread", [&] (Node const &thread) {
 			if (thread.attribute_value("name", Trace::Thread_name()) != e.name)
 				return;
 			policy = policy_of(thread.attribute_value("policy", Name("none")), policy);
 			pin    = thread.attribute_value("xpos", pin);
+			boost  = thread.attribute_value("boost", boost);
 		});
 	});
 
@@ -79,6 +82,7 @@ void Threads::_apply_config(Entry &e, Node const &config)
 
 	e.policy     = policy;
 	e.pin        = pin;
+	e.boost      = boost;
 	e.refused    = false;
 	e.generation = _generation;
 }
@@ -134,6 +138,25 @@ void Threads::update(Cpu_times const &times, Node const &config,
 		if (!e->seen) {
 			_entries.remove(e);
 			destroy(_heap, e);
+		}
+	}
+
+	/*
+	 * The vCPUs of a component (core labels them "<component> -> ") and its
+	 * entrypoints stay: base-hw pauses a vCPU only from its CPU, the VMM
+	 * does so from the entrypoints that handle the vCPUs. Its other
+	 * threads (e.g. the GPU renderer) are placed as any thread.
+	 */
+	for (Entry *v = _entries.first(); v; v = v->next()) {
+		if (v->name != "vCPU")
+			continue;
+		for (Entry *e = _entries.first(); e; e = e->next()) {
+			size_t const n = e->label.length() - 1;
+			bool const handler = (e->name == "ep" || e->name == "vcpu ep")
+			                  && !strcmp(v->label.string(), e->label.string(), n)
+			                  && !strcmp(v->label.string() + n, " -> ");
+			if (e->label == v->label || handler)
+				e->policy = Policy::NONE;
 		}
 	}
 }

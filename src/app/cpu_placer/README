@@ -71,9 +71,16 @@ Configuration
 :'component': selects threads by their session label, relative to the
   parent of the placer: 'label' matches exactly, 'label_prefix' the start;
   the last matching node wins. 'policy' is "none" (stay), "pin" (to CPU
-  'xpos'), or "performance". A 'thread' sub node with a 'name' overrides
-  'policy' and 'xpos' for that thread. Threads that no node selects, the
-  placer's own threads, and those of core and the kernel stay.
+  'xpos'), or "performance". 'boost: yes' raises the cluster of a thread to
+  its ceiling (as the thermal cap allows) while the thread was busy at
+  least 'boost_percent' (2) of its CPU in the last placement window: for
+  latency-bound work, a driver or a vCPU, whose busy share stays low at
+  any clock because each request waits on the hops before. A 'thread' sub
+  node with a 'name' overrides 'policy', 'xpos' and 'boost' for that
+  thread. Threads that no node selects, the
+  placer's own threads, those of core and the kernel, and the vCPUs and
+  entrypoints of a component with a vCPU (a VMM: base-hw pauses a vCPU
+  only from its CPU, the VMM does so from its entrypoints) stay.
 
 :'cpufreq': take the clusters (id, clock, limits, steps, temperature) and
   each CPU's clock and cluster from the ROM 'cpufreq' of the frequency
