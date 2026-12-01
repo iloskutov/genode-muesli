@@ -29,6 +29,13 @@
  * changes, and depot_deploy starts and stops them. So the shell starts
  * nothing that is not installed, with no routes but those granted at the
  * install. A name the catalog does not have is ignored.
+ *
+ * lf starts and stops an app in the same way (requests 'app_start' and
+ * 'app_stop' with its 'name', 'lf apps'): Chacheli keeps the names lf
+ * started and adds them to those of the shell's report. The shell takes
+ * such an app as running once its window is there, so it reports it too;
+ * when the shell stops it then (the name leaves the report), Chacheli
+ * forgets that lf started it.
  */
 
 /*
@@ -68,6 +75,41 @@ class Chacheli::Apps : Noncopyable
 
 		char _buf[32*1024] { };
 
+		/* the apps started by lf */
+		static constexpr unsigned MAX_STARTED = 16;
+		Name     _started[MAX_STARTED] { };
+		bool     _reported[MAX_STARTED] { };  /* seen in the shell's report */
+		unsigned _num_started = 0;
+
+		/* forget the apps of lf that the shell reported and now stopped */
+		void _sync_started(Node const &running)
+		{
+			for (unsigned i = 0; i < _num_started; ) {
+				bool in_report = false;
+				running.for_each_sub_node("app", [&] (Node const &app) {
+					if (app.attribute_value("name", Name()) == _started[i])
+						in_report = true; });
+
+				if (in_report || !_reported[i]) {
+					_reported[i] |= in_report;
+					i++;
+					continue;
+				}
+				--_num_started;
+				_started[i]  = _started[_num_started];
+				_reported[i] = _reported[_num_started];
+				_started[_num_started]  = Name();
+				_reported[_num_started] = false;
+			}
+		}
+
+		bool _lf_started(Name const &name) const
+		{
+			for (unsigned i = 0; i < _num_started; i++)
+				if (_started[i] == name) return true;
+			return false;
+		}
+
 		/* the content of the option file as written last */
 		size_t _written = 0;
 		char   _last[sizeof(_buf)] { };
@@ -94,16 +136,24 @@ class Chacheli::Apps : Noncopyable
 
 		void _update(Node const &running)
 		{
+			if (running.has_type("apps"))
+				_sync_started(running);
+
 			Generator::Result const result =
 				Generator::generate({ _buf, sizeof(_buf) }, "option", [&] (Generator &g) {
 					_with_catalog([&] (Node const &catalog) {
-						running.for_each_sub_node("app", [&] (Node const &app) {
-							Name const name = app.attribute_value("name", Name());
+						auto add = [&] (Name const &name) {
 							catalog.for_each_sub_node("app", [&] (Node const &entry) {
 								if (entry.attribute_value("name", Name()) != name)
 									return;
 								entry.with_optional_sub_node("child", [&] (Node const &child) {
-									g.append_node(child); }); }); }); }); });
+									g.append_node(child); }); }); };
+						running.for_each_sub_node("app", [&] (Node const &app) {
+							Name const name = app.attribute_value("name", Name());
+							if (!_lf_started(name))
+								add(name); });
+						for (unsigned i = 0; i < _num_started; i++)
+							add(_started[i]); }); });
 
 			result.with_result(
 				[&] (size_t num_bytes) {
@@ -158,6 +208,44 @@ class Chacheli::Apps : Noncopyable
 			_report_path = full;
 			_report_handler.construct(_vfs, _report_path, *this, &Apps::_handle);
 			_handle(Node());
+		}
+
+		enum class Start_result { OK, NOT_INSTALLED, TOO_MANY };
+
+		/**
+		 * Start the app 'name' for lf, as if the shell reported it
+		 */
+		Start_result start(Name const &name)
+		{
+			if (!installed(name))
+				return Start_result::NOT_INSTALLED;
+			if (!_lf_started(name)) {
+				if (_num_started == MAX_STARTED)
+					return Start_result::TOO_MANY;
+				_reported[_num_started]  = false;
+				_started[_num_started++] = name;
+			}
+			_handle(Node());
+			return Start_result::OK;
+		}
+
+		/**
+		 * Stop the app 'name' lf started, false if lf did not start it
+		 */
+		bool stop(Name const &name)
+		{
+			for (unsigned i = 0; i < _num_started; i++) {
+				if (_started[i] != name)
+					continue;
+				--_num_started;
+				_started[i]  = _started[_num_started];
+				_reported[i] = _reported[_num_started];
+				_started[_num_started]  = Name();
+				_reported[_num_started] = false;
+				_handle(Node());
+				return true;
+			}
+			return false;
 		}
 
 		/**

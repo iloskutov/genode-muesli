@@ -31,6 +31,7 @@
 #include <phone_data.h>
 #include <lock.h>
 #include <reboot.h>
+#include <apps.h>
 
 namespace Loeffeli {
 
@@ -82,6 +83,9 @@ namespace Loeffeli {
 		{ "proprietary", Proprietary::synopsis,
 		  "the phone's proprietary files in the storage: what is there, list,\n      check; import a bundle made on the PC from a factory image",
 		  Proprietary::command },
+		{ "apps", Apps::synopsis,
+		  "the UI apps of the launcher, running or not; start one as a tap\n      in the shell does, stop one lf started",
+		  Apps::command },
 		{ "reboot", Reboot::synopsis,
 		  "reboot the device, into fastboot with 'bootloader' (as adb\n      reboot); leaves the storage in use first",
 		  Reboot::command },

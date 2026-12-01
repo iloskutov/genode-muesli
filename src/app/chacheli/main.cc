@@ -360,6 +360,20 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 		if (request.action == "reboot")
 			return _start_reboot(request.name);
 
+		if (request.action == "app_start") {
+			using Result = Apps::Start_result;
+			switch (_apps.start(Apps::Name(request.name))) {
+			case Result::OK:            return { State::DONE, { "started ", request.name } };
+			case Result::NOT_INSTALLED: return { State::FAILED, { "no app ", request.name } };
+			case Result::TOO_MANY:      return { State::FAILED, "too many apps started by lf" };
+			}
+		}
+
+		if (request.action == "app_stop")
+			return _apps.stop(Apps::Name(request.name))
+			     ? Answer { State::DONE,   { "stopped ", request.name } }
+			     : Answer { State::FAILED, { request.name, " was not started by lf" } };
+
 		return { State::FAILED, { "unknown action: ", request.action } };
 	}
 
