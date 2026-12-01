@@ -13,6 +13,15 @@
  * (e.g., 'alias default_fs_rw | child: ram_fs') counts as a route to the
  * aliased child.
  *
+ * RAM is shown as '<in use>/<assigned>': the assigned quota less what is
+ * unused in the child's tree. A child that is an init and reports its
+ * state (/report/<child>/state, nested ones /report/<child>/<grandchild>/
+ * state) is shown with its children below it, indented; its unused RAM is
+ * its own available quota plus that of its children. Without such a
+ * report, everything the child passed on (to its children, or as session
+ * quota to a server, e.g. DMA buffers at the platform driver) counts as in
+ * use.
+ *
  * 'restart' and 'remove' edit the model files as the Leitzentrale does
  * (gems/src/app/sculpt_manager/main.cc, 'restart_deployed_component',
  * 'remove_deployed_component'). The child is looked up in the files, not
@@ -98,7 +107,7 @@ struct Loeffeli::Components::Entry
 	Name   name { };
 	State  state = State::RUNNING;
 	int    exit_code = 0;
-	size_t ram_used = 0, ram_quota = 0;
+	size_t ram_used = 0, ram_quota = 0, ram_assigned = 0, ram_unused = 0;
 	size_t caps_used = 0, caps_quota = 0;
 	bool   has_resources = false;
 	Text   reason { };   /* of a stalled child */
@@ -122,11 +131,39 @@ struct Loeffeli::Components::Entry
 	}
 
 	/**
-	 * Print '<name>  <state>  ram <used>/<quota>  caps <used>/<quota>'
-	 *
-	 * \param width  width of the name column
+	 * Take name, state and resources from a 'child' node of a state report
 	 */
-	void print(int width) const
+	void apply(Node const &child)
+	{
+		name = child.attribute_value("name", Name());
+
+		if (child.attribute_value("state", Name()) == "incomplete")
+			state = State::INCOMPLETE;
+
+		if (child.has_attribute("exited")) {
+			state     = State::EXITED;
+			exit_code = child.attribute_value("exited", 0);
+		}
+
+		child.with_optional_sub_node("ram", [&] (Node const &ram) {
+			has_resources = true;
+			ram_used     = ram.attribute_value("used",  Genode::Num_bytes { });
+			ram_quota    = ram.attribute_value("quota", Genode::Num_bytes { });
+			ram_assigned = ram.attribute_value("assigned", Genode::Num_bytes { ram_quota });
+			ram_unused   = ram.attribute_value("avail", Genode::Num_bytes { }); });
+
+		child.with_optional_sub_node("caps", [&] (Node const &caps) {
+			caps_used  = caps.attribute_value("used",  0ul);
+			caps_quota = caps.attribute_value("quota", 0ul); });
+	}
+
+	/**
+	 * Print '<name>  <state>  ram <in use>/<assigned>  caps <used>/<quota>'
+	 *
+	 * \param width   width of the name column, the indentation included
+	 * \param indent  indentation of the name
+	 */
+	void print(int width, int indent = 0) const
 	{
 		char state_text[32] { };
 		switch (state) {
@@ -137,19 +174,80 @@ struct Loeffeli::Components::Entry
 			snprintf(state_text, sizeof(state_text), "exited %d", exit_code); break;
 		}
 
-		printf("%-*s  %-10s", width, name.string(), state_text);
+		printf("%*s%-*s  %-10s", indent, "", Genode::max(width - indent, 0),
+		       name.string(), state_text);
 
 		if (state == State::STALLED) {
 			if (!reason.empty()) printf("  %s", reason.buf);
 		} else if (has_resources) {
-			char used[16], quota[16];
-			format_bytes(used, ram_used);
-			format_bytes(quota, ram_quota);
-			printf("  ram %s/%s  caps %zu/%zu", used, quota, caps_used, caps_quota);
+			char used[16], assigned[16];
+			format_bytes(used, ram_assigned - Genode::min(ram_unused, ram_assigned));
+			format_bytes(assigned, ram_assigned);
+			printf("  ram %s/%s  caps %zu/%zu", used, assigned, caps_used, caps_quota);
 		}
 		printf("\n");
 	}
 };
+
+
+namespace Loeffeli::Components {
+
+	using Subtree_path = Genode::String<160>;
+
+	enum { MAX_DEPTH = 4 };
+
+	/**
+	 * Call 'fn(state)' with the state report of the init at 'path'
+	 * (child names joined by '/'), if it reports one
+	 */
+	static inline void with_subtree_state(Subtree_path const &path, auto const &fn)
+	{
+		Genode::String<192> const file { "/report/", path, "/state" };
+		Buffer buffer { };
+		if (!read_file(file.string(), buffer))
+			return;
+		Node const state { buffer.span() };
+		if (state.has_type("state"))
+			fn(state);
+	}
+
+	/**
+	 * Unused RAM of the children of the init at 'path', their subtrees
+	 * included
+	 */
+	static inline size_t subtree_unused(Subtree_path const &path, unsigned depth = 1)
+	{
+		size_t unused = 0;
+		if (depth > MAX_DEPTH)
+			return unused;
+
+		with_subtree_state(path, [&] (Node const &state) {
+			state.for_each_sub_node("child", [&] (Node const &child) {
+				Entry e { };
+				e.apply(child);
+				unused += e.ram_unused
+				        + subtree_unused(Subtree_path(path, "/", e.name), depth + 1); }); });
+		return unused;
+	}
+
+	/**
+	 * Print the children of the init at 'path', indented by 'indent'
+	 */
+	static inline void print_subtree(Subtree_path const &path, int width, int indent)
+	{
+		if (indent/2 > MAX_DEPTH)
+			return;
+
+		with_subtree_state(path, [&] (Node const &state) {
+			state.for_each_sub_node("child", [&] (Node const &child) {
+				Entry e { };
+				e.apply(child);
+				Subtree_path const child_path { path, "/", e.name };
+				e.ram_unused += subtree_unused(child_path, indent/2 + 1);
+				e.print(width, indent);
+				print_subtree(child_path, width, indent + 2); }); });
+	}
+}
 
 
 /**
@@ -220,25 +318,8 @@ class Loeffeli::Components::Table
 
 			state.for_each_sub_node("child", [&] (Node const &child) {
 				Entry &e = *Genode::construct_at<Entry>(&_entries[_count++]);
-
-				e.name = child.attribute_value("name", Name());
-
-				if (child.attribute_value("state", Name()) == "incomplete")
-					e.state = Entry::State::INCOMPLETE;
-
-				if (child.has_attribute("exited")) {
-					e.state     = Entry::State::EXITED;
-					e.exit_code = child.attribute_value("exited", 0);
-				}
-
-				child.with_optional_sub_node("ram", [&] (Node const &ram) {
-					e.has_resources = true;
-					e.ram_used  = ram.attribute_value("used",  Genode::Num_bytes { });
-					e.ram_quota = ram.attribute_value("quota", Genode::Num_bytes { }); });
-
-				child.with_optional_sub_node("caps", [&] (Node const &caps) {
-					e.caps_used  = caps.attribute_value("used",  0ul);
-					e.caps_quota = caps.attribute_value("quota", 0ul); });
+				e.apply(child);
+				e.ram_unused += subtree_unused(Subtree_path(e.name));
 			});
 
 			runtime.for_each_sub_node("stalled", [&] (Node const &stalled) {
@@ -268,12 +349,14 @@ class Loeffeli::Components::Table
 
 		void print() const
 		{
-			int width = 0;
+			int width = 28;
 			for (unsigned i = 0; i < _count; i++)
 				width = Genode::max(width, int(_entries[i].name.length() - 1));
 
-			for (unsigned i = 0; i < _count; i++)
+			for (unsigned i = 0; i < _count; i++) {
 				_entries[i].print(width);
+				print_subtree(Subtree_path(_entries[i].name), width, 2);
+			}
 		}
 };
 

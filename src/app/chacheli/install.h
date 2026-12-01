@@ -61,6 +61,12 @@
  *       + report call_state | + child report | label: channel -> call_state
  *       + rom    call_state | + child report | label: channel/call_state
  *
+ * Except the report 'state': the state report of a pkg that is an init
+ * (with its children's RAM) keeps its label, the file
+ * /report/<child>/state, which 'lf components' shows as the child's tree:
+ *
+ *       + report state | + child report
+ *
  * With 'app: yes' (lf found an 'app' file in the
  * pkg) and its 'title' and 'color', the child goes to the catalog of the
  * UI apps instead ('apps.h'), the answer is 'done' at once: the shell
@@ -427,7 +433,8 @@ class Chacheli::Install : Noncopyable
 		{
 			bool const rom = (conn.required == Service::Type::ROM);
 			if ((!rom && conn.required != Service::Type::REPORT)
-			 || !conn.required_name.valid() || !conn.selected_service.constructed()
+			 || !conn.required_name.valid() || conn.required_name == "state"
+			 || !conn.selected_service.constructed()
 			 || conn.selected_service->server != "report"
 			 || conn.selected_service->name.valid())
 				return false;
