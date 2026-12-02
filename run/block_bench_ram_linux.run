@@ -1,0 +1,77 @@
+#
+# Bandwidth of the Block session on Linux: block_tester on vfs_block, which
+# serves a 1 GiB image file of the host through lx_fs (4 KiB blocks)
+#
+# The ceiling for the file systems on top (ext4 of lwext4, ext4 of Linux):
+# their benchmark runs on the same image the same way. The image is in the
+# host's page cache after its creation, the numbers measure the software
+# path, not a disk.
+#
+#   make run/block_bench_linux KERNEL=linux BOARD=linux
+#
+assert {[have_spec linux]}
+
+build {
+	lib/vfs_import
+	core init timer lib/ld lib/vfs
+	server/lx_fs server/vfs_block app/block_tester
+}
+
+create_boot_directory
+
+set images [run_dir]/genode/images
+
+install_config {
+config
++ parent-provides
+  + service ROM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
++ default | caps: 100 | ram: 1M
++ default-route
+  + any-service
+    + parent
+    + any-child
++ start timer
+  + provides | + service Timer
++ start lx_fs | caps: 200 | ram: 8M | ld: no
+  + provides | + service File_system
+  + config
+    + default-policy | root: /images | writeable: yes
++ start vfs_block | caps: 1000 | ram: 600M
+  + provides | + service Block
+  + config
+    + vfs
+      + ram
+      + import | + zero disk.img | size: 512M
+    + policy | label_prefix: block_tester | file: /disk.img | block_size: 4096 | writeable: yes
++ start block_tester | caps: 200 | ram: 64M
+  + config | verbose: no | report: no | log: yes | stop_on_error: yes
+    + tests
+      + sequential | length: 256M | size:   4K | batch: 128
+      + sequential | length: 256M | size:  64K | batch: 128
+      + sequential | length: 256M | size:   1M | batch: 32
+      + sequential | length: 256M | size:   4K | batch: 128 | write: yes
+      + sequential | length: 256M | size:  64K | batch: 128 | write: yes
+      + sequential | length: 256M | size:   1M | batch: 32  | write: yes
+      + random     | length: 64M | size:   4K | batch: 128 | seed: 0xc0ffee
+      + random     | length: 64M | size:   4K | batch: 128 | seed: 0xc0ffee | write: yes
+-
+}
+
+build_boot_image [build_artifacts]
+
+exec rm -rf $images
+exec mkdir -p $images
+exec dd if=/dev/zero of=$images/disk.img bs=1M count=1024 status=none
+
+#
+# The host's own sequential read of the image, for reference
+#
+puts [exec sh -c "dd if=$images/disk.img of=/dev/null bs=1M 2>&1 | tail -1"]
+
+run_genode_until {--- all tests finished ---.*\n} 600
+
+exec rm -rf $images

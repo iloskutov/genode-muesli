@@ -1,0 +1,189 @@
+#
+# File-system benchmark on a volume made on the device
+#
+# 'sequence' runs one after the other:
+#
+#   mke2fs           creates the volume (ext4 without metadata_csum, as
+#                    run/fs_bench_linux)
+#   test-fs_bench    "prepare": writes /cold.bin with lwext4 (same layout
+#                    for both file systems)
+#   test-fs_bench    the benchmark in a new process: cold_read starts with
+#                    an empty cache
+#
+#   FS=lwext4         the VFS plug-in 'ext4' (lwext4), default
+#   FS=lx_ext4        the VFS plug-in 'lx_ext4' (Linux's ext4)
+#
+#   VOLUME=ram        default, any board: a 1 GiB file in the RAM file
+#                     system of a 'vfs' server, served as Block session with
+#                     4 KiB blocks by 'vfs_block' (a File_system round trip
+#                     per request), files of 256 MiB
+#   VOLUME=modem_b    Pixel 7 only: the UFS partition 29, 'modem_b' (200 MiB,
+#                     the modem firmware of the unused slot b), via
+#                     'part_block', files of 64 MiB. Its content is
+#                     overwritten.
+#
+#   make run/fs_bench_mkfs KERNEL=hw BOARD=google_pixel7 [FS=...] [VOLUME=...]
+#   make run/fs_bench_mkfs KERNEL=linux BOARD=linux [FS=...]
+#
+
+set fs lwext4
+if {[info exists ::env(FS)]} { set fs $::env(FS) }
+
+set lwext4_node "+ ext4 | block: /dev/disk | writeable: yes"
+set lwext4_dev  "+ block | name: disk | io_buffer: 4M"
+
+switch $fs {
+	lwext4  { set fs_lib lib/vfs_ext4; set fs_node $lwext4_node; set dev_block $lwext4_dev }
+	lx_ext4 { set fs_lib "lib/vfs_ext4 lib/vfs_lx_ext4"
+	          set fs_node "+ lx_ext4 | label: disk | writeable: yes"; set dev_block "+ null" }
+	default { puts stderr "unknown FS '$fs'"; exit 1 }
+}
+
+set volume ram
+if {[info exists ::env(VOLUME)]} { set volume $::env(VOLUME) }
+
+switch $volume {
+	ram {
+		set volume_components { server/vfs server/vfs_block }
+		set block_server vfs_block
+		set mib          256
+		set mke2fs_dev   ""
+		set mke2fs_fs    "+ fs"
+		set mke2fs_args  "+ arg | value: /disk.img\n        + arg | value: 1G"
+		set volume_start {
++ start vfs | caps: 3000 | ram: 1100M
+  + provides | + service File_system
+  + config
+    + vfs | + ram
+    + default-policy | root: / | writeable: yes
++ start vfs_block | caps: 200 | ram: 16M
+  + provides | + service Block
+  + config
+    + vfs | + fs | buffer_size: 4M
+    + default-policy | file: /disk.img | block_size: 4096 | writeable: yes}
+	}
+	modem_b {
+		assert {[have_board google_pixel7]}
+		set volume_components { driver/platform/gs201 driver/ufs/exynos server/part_block }
+		set block_server part_block
+		set mib          64
+		set mke2fs_dev   "+ block | name: block"
+		set mke2fs_fs    ""
+		set mke2fs_args  "+ arg | value: /dev/block"
+		set volume_start {
++ start platform | caps: 200 | ram: 8M | managing_system: yes
+  + binary gs201_platform
+  + provides
+    + service Platform
+    + service Dma
+  + config
+    + policy | label_prefix: exynos_ufs | info: yes
+      + device ufs
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
++ start exynos_ufs | caps: 500 | ram: 128M
+  + provides | + service Block
+  + config
+    + default-policy | device: sda | writeable: yes
+  + route
+    + service ROM | label: dtb | + parent | label: exynos_ufs-google_pixel7.dtb
+    + service Platform | + child platform
+    + service Dma      | + child platform
+    + service Timer    | + child timer
+    + any-service      | + parent
++ start part_block | ram: 10M
+  + provides | + service Block
+  + config
+    + default-policy | partition: 29 | writeable: yes
+  + route
+    + service Block | + child exynos_ufs
+    + any-service   | + parent}
+	}
+	default { puts stderr "unknown VOLUME '$volume'"; exit 1 }
+}
+
+build [list core init timer lib/ld lib/vfs lib/libc lib/libm lib/posix \
+            app/sequence app/mke2fs test/fs_bench {*}$volume_components {*}$fs_lib]
+
+create_boot_directory
+
+install_config [subst {
+config
++ parent-provides
+  + service ROM
+  + service IRQ
+  + service IO_MEM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
++ default | caps: 100 | ram: 1M
++ default-route
+  + any-service
+    + parent
+    + any-child
++ start timer
+  + provides | + service Timer
+$volume_start
++ start sequence | caps: 3500 | ram: 600M
+  + route
+    + service Block | + child $block_server
+    + any-service
+      + parent
+      + any-child
+  + config
+    + start mke2fs | caps: 500
+      + config
+        + libc | stdout: /dev/log | stderr: /dev/log | stdin: /dev/null | rtc: /dev/rtc
+        + vfs
+          + dir dev
+            + inline rtc | : 2026-12-02 12:00
+            + log
+            + null
+            $mke2fs_dev
+          $mke2fs_fs
+        + arg | value: mkfs.ext4
+        + arg | value: -q
+        + arg | value: -F
+        + arg | value: -b
+        + arg | value: 4096
+        + arg | value: -O
+        + arg | value: ^metadata_csum
+        + arg | value: -E
+        + arg | value: lazy_itable_init=0,lazy_journal_init=0
+        $mke2fs_args
+    + start prepare
+      + binary test-fs_bench
+      + config
+        + vfs
+          + dir dev
+            + log
+            $lwext4_dev
+          $lwext4_node
+        + libc | stdout: /dev/log | stderr: /dev/log
+        + arg | value: test-fs_bench
+        + arg | value: prepare
+        + arg | value: mib=$mib
+    + start test-fs_bench
+      + config
+        + vfs
+          + dir dev
+            + log
+            $dev_block
+          $fs_node
+        + libc | stdout: /dev/log | stderr: /dev/log
+        + arg | value: test-fs_bench
+        + arg | value: mib=$mib
+-
+}]
+
+if {$volume == "modem_b"} {
+	copy_file [file join [repository_contains board/google_pixel7/devices] \
+	                     board google_pixel7 devices] [run_dir]/genode/devices }
+
+build_boot_image [build_artifacts]
+
+run_genode_until {fs_bench: (done|FAIL)[^\n]*\n|child "sequence" exited[^\n]*\n} 900
+
+if {![regexp {fs_bench: done} $output]} { exit 1 }

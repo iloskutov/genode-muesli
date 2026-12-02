@@ -1,0 +1,135 @@
+#
+# File-system benchmark on Linux: test-fs_bench on an ext4 volume in RAM
+#
+# The volume is a 1 GiB ext4 image made on the host (mkfs.ext4 with the
+# features lwext4 writes, a 256 MiB /cold.bin of random bytes), imported
+# into the RAM of vfs_block at start and served as Block session with
+# 4 KiB blocks (about 5 us per request, batches work: a fast device). The
+# ext4 implementation runs in the benchmark's own VFS, so a profile of
+# that process shows the file system's code:
+#
+#   FS=lwext4   the VFS plug-in 'ext4' (lwext4), default
+#   FS=lx_ext4  the VFS plug-in 'lx_ext4' (Linux's ext4)
+#
+#   make run/fs_bench_linux KERNEL=linux BOARD=linux [FS=...]
+#
+assert {[have_spec linux]}
+
+set fs lwext4
+if {[info exists ::env(FS)]} { set fs $::env(FS) }
+
+# BACKEND=file: the volume as image file of the host (lx_fs), checked with
+# e2fsck afterwards, instead of in RAM (slow, for correctness)
+set backend ram
+if {[info exists ::env(BACKEND)]} { set backend $::env(BACKEND) }
+
+# BENCH=<test>: only that test of test-fs_bench (cold_read, write,
+# rand_read, rand_write, metadata), for a profile with 'perf record'
+set bench_args ""
+if {[info exists ::env(BENCH)]} {
+	set bench_args "    + arg | value: test-fs_bench\n    + arg | value: only=$::env(BENCH)" }
+
+# LD_VERBOSE=yes: the load addresses of the libraries, for backtraces
+set ld_verbose no
+if {[info exists ::env(LD_VERBOSE)]} { set ld_verbose $::env(LD_VERBOSE) }
+
+switch $fs {
+	lwext4  { set fs_lib lib/vfs_ext4; set fs_node "+ ext4 | block: /dev/disk | writeable: yes"
+	          set bench_ram 64M
+	          set bench_caps 300
+	          set dev_block "        + block | name: disk | io_buffer: 4M" }
+	lx_ext4 { set fs_lib lib/vfs_lx_ext4; set fs_node "+ lx_ext4 | label: disk | writeable: yes"
+	          set bench_ram 512M
+	          set bench_caps 3000
+	          set dev_block "" }
+	default { puts stderr "unknown FS '$fs'"; exit 1 }
+}
+
+if {$backend == "file"} {
+	set lx_fs_start {+ start lx_fs | caps: 200 | ram: 8M | ld: no
+  + provides | + service File_system
+  + config
+    + default-policy | root: /images | writeable: yes}
+	set vfs_block_ram 16M
+	set vfs_block_vfs "    + vfs | + fs | buffer_size: 4M"
+} else {
+	set lx_fs_start ""
+	set vfs_block_ram 1100M
+	set vfs_block_vfs "    + vfs\n      + ram\n      + import | + rom | name: disk.img"
+}
+
+build [list core init timer lib/ld lib/vfs lib/vfs_import lib/libc lib/libm lib/posix \
+            server/vfs_block server/lx_fs test/fs_bench $fs_lib]
+
+create_boot_directory
+
+install_config [subst {
+config
++ parent-provides
+  + service ROM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
++ default | caps: 100 | ram: 1M
++ default-route
+  + any-service
+    + parent
+    + any-child
++ start timer
+  + provides | + service Timer
+$lx_fs_start
++ start vfs_block | caps: 1000 | ram: $vfs_block_ram
+  + provides | + service Block
+  + config
+$vfs_block_vfs
+    + policy | label_prefix: test-fs_bench | file: /disk.img | block_size: 4096 | writeable: yes
++ start test-fs_bench | caps: $bench_caps | ram: $bench_ram
+  + config | ld_verbose: $ld_verbose
+    + vfs
+      + dir dev
+        + log
+$dev_block
+      $fs_node
+    + libc | stdout: /dev/log | stderr: /dev/log
+$bench_args
+-
+}]
+
+#
+# The volume, made before the boot image is packed (a ROM of the run)
+#
+set image [run_dir]/genode/disk.img
+if {$backend == "file"} {
+	exec mkdir -p [run_dir]/genode/images
+	set image [run_dir]/genode/images/disk.img }
+set tree  [run_dir]/fs_bench_tree
+exec rm -rf $tree $image
+exec mkdir -p $tree
+exec head -c [expr 256*1024*1024] /dev/urandom > $tree/cold.bin
+exec mkfs.ext4 -q -F -b 4096 -O ^metadata_csum,^metadata_csum_seed,^orphan_file,uninit_bg \
+               -E lazy_itable_init=0,lazy_journal_init=0 -d $tree $image 1G
+exec rm -rf $tree
+
+build_boot_image [build_artifacts]
+
+run_genode_until {fs_bench: (done|FAIL)[^\n]*\n} 900
+
+if {[regexp {fs_bench: FAIL} $output]} { exit 1 }
+
+#
+# The volume was not unmounted: replay the journal on a copy, which also
+# corrects the free-block and free-inode totals ext4 does not journal, then
+# check it read-only, which must find nothing
+#
+if {$backend == "file"} {
+	set copy [run_dir]/check.img
+	exec cp $image $copy
+	catch { exec e2fsck -fy $copy 2>@1 } replay
+	puts "e2fsck replay: $replay"
+	if {[catch { exec e2fsck -fn $copy 2>@1 } result]} {
+		puts stderr "e2fsck: $result"
+		exit 1 }
+	puts "e2fsck: $result"
+	exec rm -f $copy
+}
