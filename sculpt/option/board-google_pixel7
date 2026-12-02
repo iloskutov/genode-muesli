@@ -3,9 +3,8 @@ option
 + child platform | binary: gs201_platform | ram: 8M | caps: 200 | priority: driver | managing_system: yes
   . also the wall clock: the PMIC's RTC (rtc: yes of sculpt/platform) and
   . the clocks of the CPU clusters as cpu_placer asks (cpufreq: yes);
-  . memory, bus and GPU at fixed rates ('dvfs' nodes, 75 % of their
-  . maximum until a policy scales them: left alone, the boot loader
-  . leaves them at their lowest)
+  . memory, bus and GPU at fixed rates ('dvfs' nodes, their maximum for
+  . now: left alone, the boot loader leaves them at their lowest)
   + provides
     + platform
     + dma
