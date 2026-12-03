@@ -28,15 +28,14 @@ option
     + rom dtb     | + parent | label: pixel_modem-google_pixel7.dtb
     + rom         | + parent
 
-+ child modem_fw | binary: vfs | ram: 40M | caps: 400 | priority: driver
++ child modem_fw | binary: vfs | ram: 64M | caps: 1000 | priority: driver
   . the modem's firmware partition modem_a (ext4), read-only: the version
   . directory that images/default links to, from which cbd loads modem.bin
   . and the other daemons read their configuration
   + provides | + fs
   + config
     + vfs
-      + dir dev | + block | name: modem_a | label: modem_a
-      + dir fs  | + ext4 | block: /dev/modem_a | root: /images/default
+      + dir fs | + lx_ext4 | label: modem_a | root: /images/default
     + policy | label_prefix: modem_stack | root: /fs | writeable: no
   + connect
     + block | + child part_block

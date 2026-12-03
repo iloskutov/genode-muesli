@@ -29,12 +29,11 @@
  * sculpt_manager/storage.cc), to ram_fs from the start or to the
  * file-system child of the partition P in use ('storage'):
  *
- *   + child P.fs | binary: vfs | ram: 64M | caps: 300
+ *   + child P.fs | binary: vfs | ram: 256M | caps: 1000
  *     + provides | + fs
  *     + config
  *       + vfs
- *         + dir dev | + block | name: volume | label: 0
- *         + dir fs  | + ext4 | block: /dev/volume | writeable: yes
+ *         + dir fs | + lx_ext4 | label: volume | writeable: yes
  *       + default-policy | root: /fs | writeable: yes
  *     + connect
  *       + block | + child <block server> | resource: P
@@ -190,26 +189,20 @@ class Chacheli::Managed_option : Noncopyable
 				g.attribute("binary", "vfs");
 
 				/*
-				 * 32M was not enough after a journal replay with VM disk
-				 * images of a GiB in the store: the ext4 plug-in asked for
-				 * more, which no one answers, and blocked the storage
+				 * Linux's ext4 keeps its page cache below half of the RAM,
+				 * in dataspaces of 256 KiB and more
 				 */
-				g.attribute("ram",    "64M");
-				g.attribute("caps",   300);
+				g.attribute("ram",    "256M");
+				g.attribute("caps",   1000);
 
 				g.node("provides", [&] { g.node("fs"); });
 
 				g.node("config", [&] {
 					g.node("vfs", [&] {
 						g.node("dir", [&] {
-							g.attribute("name", "dev");
-							g.node("block", [&] {
-								g.attribute("name",  "volume");
-								g.attribute("label", "0"); }); });
-						g.node("dir", [&] {
 							g.attribute("name", "fs");
-							g.node("ext4", [&] {
-								g.attribute("block",     "/dev/volume");
+							g.node("lx_ext4", [&] {
+								g.attribute("label",     "volume");
 								g.attribute("writeable", "yes"); }); }); });
 					g.node("default-policy", [&] {
 						g.attribute("root",      "/fs");

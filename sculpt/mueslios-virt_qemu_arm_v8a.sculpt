@@ -23,7 +23,7 @@ build: driver/framebuffer/virtio driver/input/virtio driver/rtc/dummy
 # the storage: the disk, its partitions, Müesli's store in 'userdata'
 # (the reservation file), mke2fs and the ext4 plug-in
 build: driver/block/virtio_mmio server/part_block server/extent_block
-build: app/mke2fs lib/vfs_ext4
+build: app/mke2fs lib/vfs_lx_ext4
 
 # the lock screen of the GUI base (option muesli_gui)
 build: app/lock

@@ -135,8 +135,8 @@ class Chacheli::Phone_data : Noncopyable
 			g.node("child", [&] {
 				g.attribute("name",    "phone_data");
 				g.attribute("binary",  "phone_data_import");
-				g.attribute("ram",     "48M");
-				g.attribute("caps",    300);
+				g.attribute("ram",     "128M");
+				g.attribute("caps",    1000);
 				g.attribute("version", job.version);
 
 				auto dir = [&] (char const *name, auto const &fn) {
@@ -157,14 +157,15 @@ class Chacheli::Phone_data : Noncopyable
 						dir("dev", [&] {
 							g.node("log");
 							block("efs");
-							block("modem_userdata");
-							block("persist"); });
+							block("modem_userdata"); });
 						dir("src", [&] {
 							g.node("rom", [&] { g.attribute("name", "boot_dtb"); });
 							g.node("rom", [&] { g.attribute("name", "boot_config"); });
 							fs("efs",            "f2fs");
 							fs("modem_userdata", "f2fs");
-							fs("persist",        "ext4");
+							dir("persist", [&] {
+								g.node("lx_ext4", [&] {
+									g.attribute("label", "persist"); }); });
 						});
 						dir("data", [&] {
 							g.node("fs", [&] { g.attribute("label", "data -> /"); }); });
