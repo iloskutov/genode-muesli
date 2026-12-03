@@ -36,6 +36,10 @@
  * such an app as running once its window is there, so it reports it too;
  * when the shell stops it then (the name leaves the report), Chacheli
  * forgets that lf started it.
+ *
+ * Before a reboot, 'stop_all' stops every app and keeps them stopped
+ * whatever the shell reports; 'running' tells whether one of them is
+ * still in the runtime's state report.
  */
 
 /*
@@ -47,6 +51,7 @@
 
 /* sculpt_manager includes */
 #include <vfs.h>
+#include <model/child_exit_state.h>
 
 namespace Chacheli {
 
@@ -110,6 +115,8 @@ class Chacheli::Apps : Noncopyable
 			return false;
 		}
 
+		bool _halted = false;   /* all apps stopped for a reboot */
+
 		/* the content of the option file as written last */
 		size_t _written = 0;
 		char   _last[sizeof(_buf)] { };
@@ -138,6 +145,16 @@ class Chacheli::Apps : Noncopyable
 		{
 			if (running.has_type("apps"))
 				_sync_started(running);
+
+			if (_halted) {
+				static char const empty[] = "option\n-\n";
+				if (_written != sizeof(empty) - 1 || memcmp(_last, empty, _written)) {
+					memcpy(_last, empty, sizeof(empty) - 1);
+					_written = sizeof(empty) - 1;
+					_write(option_path, Span(empty, _written));
+				}
+				return;
+			}
 
 			Generator::Result const result =
 				Generator::generate({ _buf, sizeof(_buf) }, "option", [&] (Generator &g) {
@@ -246,6 +263,29 @@ class Chacheli::Apps : Noncopyable
 				return true;
 			}
 			return false;
+		}
+
+		/**
+		 * Stop all apps until the reboot
+		 */
+		void stop_all()
+		{
+			_halted = true;
+			_handle(Node());
+		}
+
+		/**
+		 * Whether a child of the catalog is in the runtime's state report
+		 */
+		bool running(Node const &state)
+		{
+			bool result = false;
+			for_each_child([&] (Node const &child) {
+				Sculpt::Child_exit_state const s {
+					state, child.attribute_value("name", Sculpt::Child_exit_state::Name()) };
+				if (s.exists)
+					result = true; });
+			return result;
 		}
 
 		/**

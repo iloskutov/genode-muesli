@@ -53,8 +53,12 @@
  * /model/deploy and, with Sculpt's depot_remove, its pkg from the depot,
  * the request 'clean' every pkg no child uses ('uninstall.h').
  *
- * Reboot: the request 'reboot' leaves the partition in use as 'use' of "ram"
- * does, so that no file system of it is mounted any more, and then writes
+ * Reboot: the request 'reboot' first stops all UI apps ('apps.h'), until
+ * none is in the runtime's state report any more or REMOVE_MS passed, so
+ * that their writes reach the storage and their RAM is free (leaving the
+ * storage restarts the clients of default_fs_rw). Then it leaves the
+ * partition in use as 'use' of "ram" does, so that no file system of it is
+ * mounted any more, and writes
  * Sculpt's system state /model/system with 'state: reset' and the
  * request's 'name' as 'reason' ("bootloader": into fastboot), which the
  * board's reset driver acts on. It is answered 'done' just before.
@@ -283,6 +287,12 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 
 	Constructible<Reboot_reason> _reboot { };
 
+	/* the apps are being stopped for the reboot, until 'deadline' (ms) */
+	bool     _reboot_stopping = false;
+	uint64_t _reboot_deadline = 0;
+
+	void _update_reboot(Node const &state, bool tick);
+
 	Answer _start_reboot(Reboot_reason const &);
 	void   _write_reboot(Reboot_reason const &);
 
@@ -291,7 +301,7 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 		bool const job = _format_job.constructed() || _use_job.constructed()
 		              || _sync_job.constructed() || _install.busy()
 		              || _uninstall.busy() || _import.busy() || _phone_data.busy()
-		              || !_storage_chosen;
+		              || _reboot_stopping || !_storage_chosen;
 		_timer.trigger_periodic(job ? TICK_MS*1000 : 0);
 	}
 
@@ -303,6 +313,7 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 
 	void _handle_state(Node const &state)
 	{
+		_update_reboot(state, false);
 		_update_format(state, false);
 		_update_use(state, false);
 		_import.apply_state(state, false);
@@ -645,6 +656,7 @@ void Chacheli::Main::_handle_timer()
 	_check_boot_deadline();
 
 	_state_handler.with_node([&] (Node const &state) {
+		_update_reboot(state, true);
 		_update_format(state, true);
 		_update_use(state, true);
 		_import.apply_state(state, true);
@@ -1051,12 +1063,41 @@ Chacheli::Request::Answer Chacheli::Main::_start_reboot(Reboot_reason const &rea
 		return { State::DONE, "rebooting" };
 	}
 
-	Answer const answer = _start_use("ram", true);
-	if (answer.state != State::RUNNING)
-		return answer;
-
+	_apps.stop_all();
 	_reboot.construct(reason);
-	return { State::RUNNING, "accepted, leaving the storage" };
+	_reboot_stopping = true;
+	_reboot_deadline = _timer.elapsed_ms() + REMOVE_MS;
+	_update_timer();
+	return { State::RUNNING, "accepted, stopping the apps, then leaving the storage" };
+}
+
+
+/**
+ * Leave the storage for the reboot once the apps are gone
+ */
+void Chacheli::Main::_update_reboot(Node const &state, bool tick)
+{
+	if (!_reboot_stopping)
+		return;
+
+	bool const timeout = tick && _timer.elapsed_ms() >= _reboot_deadline;
+	if (_apps.running(state) && !timeout)
+		return;
+
+	if (timeout)
+		warning("reboot: apps still running after ", (unsigned)REMOVE_MS, " ms");
+
+	_reboot_stopping = false;
+
+	Answer const answer = _start_use("ram", true);
+	if (answer.state == State::RUNNING)
+		return;
+
+	/* the storage could not be left: reboot all the same */
+	Reboot_reason const reason = *_reboot;
+	_reboot.destruct();
+	_requests.finish({ State::DONE, "rebooting" });
+	_write_reboot(reason);
 }
 
 
