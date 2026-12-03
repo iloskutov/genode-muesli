@@ -11,8 +11,9 @@
  * Considered are the regular files of /model except the image's originals
  * /model/orig/, the files Chacheli and the image write themselves
  * ('excluded_paths') and the files whose top node has 'managed: yes',
- * but for those lf manages for the user ('saved_managed': the WiFi
- * connection).
+ * but for those managed for the user ('saved_managed': the WiFi
+ * connection, which Chacheli writes on requests of lf, as it writes the
+ * saved networks /model/wifi_networks).
  *
  * As in Sculpt, nothing is saved by itself: a change to /model stays in
  * memory until 'lf configs save' copies it, and is gone at
@@ -59,7 +60,7 @@ namespace Loeffeli::Configs {
 		"request", "install", "option/managed", "depot/version",
 		"README", "VERSION" };
 
-	/* 'managed: yes', but written by lf for the user: saved */
+	/* 'managed: yes', but written for the user: saved */
 	static char const * const saved_managed[] = { "child/wifi" };
 
 	using Path = Genode::String<512>;

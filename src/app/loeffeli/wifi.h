@@ -4,31 +4,25 @@
  * \date   2026-10-25
  *
  * WiFi is the child 'wifi' of the option of its own /model/option/wifi
- * ('enabled: no' in the image; not in the board option, whose saved copy
- * would hide the image's next board option). The first 'on' sets its 'enabled' attribute
- * with the edit of Sculpt's 'nic_target' (gems/src/app/sculpt_manager/
- * main.cc), depot_deploy then starts the driver; no other child is
- * restarted. 'off' blocks the radio ('rfkill: yes' in the driver's config
- * /model/child/wifi, which disconnects) and leaves the driver running,
- * 'on' unblocks it again: on the Pixel a second start of the driver in the
- * same boot hangs the PCIe link of the chip (the vendor's driver resets
- * it only in its power-off, which a driver that is killed never reaches). 'scan' prints the driver's report /report/wifi/accesspoints
- * (ssid, protection, quality), best quality first; the driver scans by
- * itself ('scan_interval').
+ * ('enabled: no' in the image). 'on', 'off', 'connect', 'disconnect' and
+ * 'forget' are requests to Chacheli ('wifi_on', ..., chacheli/wifi.h),
+ * which edits the model: 'off' blocks the radio and leaves the driver
+ * running, 'on' unblocks it and the first time starts the driver. 'on' needs the firmware, which is not in the
+ * image ('lf proprietary import' brings it).
  *
- * 'connect' and 'disconnect' write the driver's config /model/child/wifi
- * as Sculpt's 'Network::wifi_connect' and 'wifi_disconnect' do
- * (sculpt_manager/network.h), but only while the file says 'managed: yes'
- * (or is empty), else it is the user's file and lf leaves it alone. The
- * protection comes from the access point in the scan, as in Sculpt. The
- * passphrase is an argument only, lf never reads stdin; it is stored in
- * plain text in /model/child/wifi, as in Sculpt. 'connect' waits up to
- * CONNECT_TIMEOUT_S for the driver's /report/wifi/state to say
- * 'connected', or ends early on an authentication failure.
+ * 'connect' takes the passphrase as an argument only, lf never reads
+ * stdin; a saved network (/model/wifi_networks, every network connected
+ * to) needs none. It waits up to CONNECT_TIMEOUT_S for the driver's
+ * /report/wifi/state to say 'connected', or ends early on an
+ * authentication failure. 'forget' removes a saved network. Both files
+ * survive a reboot by 'lf configs save'.
  *
- * 'status' (also without a subcommand) prints whether the driver is on, its state report and the
- * IPv4 address of the router's uplink domain (/report/network/state, the
- * driver's uplink session is in that domain).
+ * 'scan' prints the driver's report /report/wifi/accesspoints (ssid,
+ * protection, quality, 'saved'), best quality first; the driver scans by
+ * itself ('scan_interval'). 'status' (also without a subcommand) prints
+ * whether the driver is on, its state report and the IPv4 address of the
+ * router's uplink domain (/report/network/state, the driver's uplink
+ * session is in that domain).
  */
 
 /*
@@ -44,10 +38,12 @@
 namespace Loeffeli::Wifi {
 
 	static constexpr char const *synopsis =
-		"lf wifi [on|off|scan|status|disconnect | connect <ssid> [<passphrase>]]";
+		"lf wifi [on|off|scan|status|disconnect | connect <ssid> [<passphrase>]\n"
+		"        | forget <ssid>]";
 
 	static constexpr char const *board_path   = "/model/option/wifi";
 	static constexpr char const *config_path  = "/model/child/wifi";
+	static constexpr char const *saved_path   = "/model/wifi_networks";
 	static constexpr char const *aps_path     = "/report/wifi/accesspoints";
 	static constexpr char const *state_path   = "/report/wifi/state";
 	static constexpr char const *network_path = "/report/network/state";
@@ -55,8 +51,9 @@ namespace Loeffeli::Wifi {
 		"/data/proprietary/vendor/firmware/fw_bcmdhd.bin";
 
 	static constexpr unsigned CONNECT_TIMEOUT_S = 30;
+	static constexpr unsigned REQUEST_TIMEOUT_S = 10;
 
-	using Ssid  = Genode::String<64>;
+	using Ssid  = Genode::String<128>;
 	using Value = Genode::String<32>;
 
 	enum class Driver { MISSING, ON, OFF };
@@ -92,19 +89,6 @@ namespace Loeffeli::Wifi {
 		return "NONE";
 	}
 
-	/**
-	 * Return true if HID can hold 'text' as an attribute value
-	 *
-	 * The HID generator drops a value with a control character or '|'.
-	 */
-	static inline bool hid_value(char const *text)
-	{
-		for (char const *c = text; *c; c++)
-			if (!(*c & 0xe0) || *c == 0x7f || *c == '|')
-				return false;
-		return true;
-	}
-
 	/* 'rfkill: yes' in /model/child/wifi: the radio is blocked */
 	static inline bool rfkilled()
 	{
@@ -121,6 +105,29 @@ namespace Loeffeli::Wifi {
 	int status();
 	int connect(char const *ssid, char const *passphrase);
 	int disconnect();
+	int forget(char const *ssid);
+
+	/* whether /model/wifi_networks has 'ssid' */
+	static inline bool saved(Ssid const &ssid)
+	{
+		bool result = false;
+		Buffer buffer { };
+		if (read_file(saved_path, buffer))
+			Node(buffer.span()).for_each_sub_node("network", [&] (Node const &n) {
+				if (n.attribute_value("ssid", Ssid()) == ssid)
+					result = true; });
+		return result;
+	}
+
+	/* a request to Chacheli without attributes, its message printed */
+	static inline int request(char const *action)
+	{
+		Text message { };
+		if (lf_request(action, { }, REQUEST_TIMEOUT_S, message) != OK)
+			return failed(message.string());
+		printf("%s\n", message.string());
+		return OK;
+	}
 }
 
 
@@ -129,6 +136,13 @@ inline int Loeffeli::Wifi::command(Args &args)
 	char const * const sub = args.take();
 	if (!sub)
 		return status();
+
+	if (strcmp(sub, "forget") == 0) {
+		char const * const ssid = args.take();
+		if (!ssid || !args.empty())
+			return usage(synopsis);
+		return forget(ssid);
+	}
 
 	if (strcmp(sub, "connect") == 0) {
 		char const * const ssid       = args.take();
@@ -151,97 +165,13 @@ inline int Loeffeli::Wifi::command(Args &args)
 }
 
 
-namespace Loeffeli::Wifi {
-
-	/**
-	 * Return true if /model/child/wifi is managed by lf ('managed: yes')
-	 *
-	 * A missing or empty file counts as managed, as in Sculpt's
-	 * 'Managed_config'.
-	 */
-	static inline bool managed()
-	{
-		Buffer buffer { };
-		if (!read_file(config_path, buffer))
-			return true;
-		Node const config { buffer.span() };
-		return config.has_type("empty") || config.attribute_value("managed", false);
-	}
-
-	/**
-	 * Write /model/child/wifi as Sculpt's 'Network' does
-	 *
-	 * \param network_fn  generates the 'network' node, none if empty
-	 * \param changed     false if the file had this content already
-	 */
-	static inline bool write_config(auto const &network_fn, bool &changed)
-	{
-		bool const rfkill = rfkilled();
-
-		Buffer old { };
-		bool const had_file = read_file(config_path, old);
-
-		char buf[1024];
-		Genode::Generator::Result const result =
-			Genode::Generator::generate({ buf, sizeof(buf) }, "wifi",
-				[&] (Genode::Generator &g) {
-					g.attribute("managed", "yes");
-					if (rfkill)
-						g.attribute("rfkill", true);
-					g.attribute("scan_interval", 10U);
-					g.attribute("update_quality_interval", 30U);
-					g.attribute("verbose", false);
-					g.attribute("log_level", "error");
-					network_fn(g); });
-
-		size_t const len = result.convert<size_t>(
-			[&] (size_t n)             { return n; },
-			[&] (Genode::Buffer_error) { return size_t(0); });
-
-		changed = !had_file || old.size() != len || memcmp(old.start(), buf, len) != 0;
-
-		return len && write_file(config_path, { buf, len });
-	}
-}
-
-
 inline int Loeffeli::Wifi::switch_driver(bool on)
 {
-	Driver const d = driver();
-	if (d == Driver::MISSING)
-		return failed("no child wifi in ", board_path);
-
-	/* the radio: 'rfkill' in the driver's config, kept by write_config */
-	if (rfkilled() == on) {
-		if (!managed())
-			return failed("not managed by lf (no 'managed: yes'): ", config_path);
-
-		/* no config yet: one without a network to edit */
-		Buffer buffer { };
-		bool changed = false;
-		if ((!read_file(config_path, buffer) || Node(buffer.span()).has_type("empty"))
-		 && !write_config([] (Genode::Generator &) { }, changed))
-			return failed("cannot write ", config_path);
-
-		if (!edit_hid(config_path, [&] (Hid_edit &edit) {
-			edit.adjust({ "wifi | : rfkill" }, Value(),
-				[&] (Value const &) { return on ? "no" : "yes"; }); }))
-			return FAILED;
-	}
-
-	if (!on || d == Driver::ON)
-		return OK;
-
 	/* the firmware is not in the image: 'lf proprietary import' brings it */
-	if (access(firmware_path, F_OK) != 0)
+	if (on && driver() == Driver::OFF && access(firmware_path, F_OK) != 0)
 		return failed("wifi firmware missing: run 'lf proprietary import'");
 
-	if (!edit_hid(board_path, [&] (Hid_edit &edit) {
-		edit.adjust({ "option | + child wifi | : enabled" }, Value(),
-			[&] (Value const &) { return "yes"; }); }))
-		return FAILED;
-
-	return OK;
+	return request(on ? "wifi_on" : "wifi_off");
 }
 
 
@@ -257,7 +187,7 @@ inline int Loeffeli::Wifi::scan()
 	Node const aps { buffer.span() };
 
 	/* collect, then sort by quality (insertion sort, best first) */
-	struct Entry { Ssid ssid { }; Value prot { }; unsigned quality = 0; };
+	struct Entry { Ssid ssid { }; Value prot { }; unsigned quality = 0; bool saved = false; };
 
 	enum { MAX = 64 };
 	static Entry entry[MAX];
@@ -268,8 +198,9 @@ inline int Loeffeli::Wifi::scan()
 		if (count == MAX)
 			return;
 
-		Entry const e { ap.attribute_value("ssid", Ssid()), protection(ap),
-		                ap.attribute_value("quality", 0u) };
+		Ssid  const ssid = ap.attribute_value("ssid", Ssid());
+		Entry const e { ssid, protection(ap), ap.attribute_value("quality", 0u),
+		                saved(ssid) };
 
 		unsigned i = count++;
 		for (; i > 0 && entry[i - 1].quality < e.quality; i--)
@@ -280,8 +211,9 @@ inline int Loeffeli::Wifi::scan()
 	});
 
 	for (unsigned i = 0; i < count; i++)
-		printf("%-*s  %-4s  %3u\n", width, entry[i].ssid.string(),
-		       entry[i].prot.string(), entry[i].quality);
+		printf("%-*s  %-4s  %3u%s\n", width, entry[i].ssid.string(),
+		       entry[i].prot.string(), entry[i].quality,
+		       entry[i].saved ? "  saved" : "");
 
 	return OK;
 }
@@ -337,56 +269,29 @@ inline int Loeffeli::Wifi::connect(char const *ssid, char const *passphrase)
 	if (!on())
 		return failed("wifi is off (lf wifi on)");
 
-	if (!managed())
-		return failed("not managed by lf (no 'managed: yes'): ", config_path);
-
-	if (!hid_value(ssid))
-		return failed("the ssid has '|' or a control character");
-
-	/* the access point of the scan with this ssid */
-	Value prot { };
-	{
-		Buffer buffer { };
-		if (!read_file(aps_path, buffer))
-			return failed("no scan yet: ", aps_path);
-
-		Node(buffer.span()).for_each_sub_node("accesspoint", [&] (Node const &ap) {
-			if (ap.attribute_value("ssid", Ssid()) == ssid)
-				prot = protection(ap); });
-	}
-
-	if (prot.length() <= 1)
-		return failed("no such access point in the scan (lf wifi scan): ", ssid);
-
-	bool const protect = (prot != "NONE");
-
-	if (protect && !passphrase)
-		return failed("the access point is protected, give the passphrase: ", ssid);
-
-	if (!protect && passphrase)
-		return failed("the access point is not protected, give no passphrase: ", ssid);
-
-	if (protect) {
-		size_t const len = strlen(passphrase);
-		if (len < 8 || len > 63)
-			return failed("a WPA passphrase has 8 to 63 characters");
-		if (!hid_value(passphrase))
-			return failed("the passphrase has '|' or a control character");
-	}
-
 	/* the state report before the write, to tell a new one from it */
 	Buffer before { };
 	read_file(state_path, before);
 
-	bool changed = false;
-	if (!write_config([&] (Genode::Generator &g) {
-		g.node("network", [&] {
-			g.attribute("ssid", ssid);
-			if (!protect)
-				return;
-			g.attribute("protection", prot);
-			g.attribute("passphrase", passphrase); }); }, changed))
-		return failed("cannot write ", config_path);
+	Buffer config_before { };
+	read_file(config_path, config_before);
+
+	Text message { };
+	if (lf_request_node("wifi_connect", [&] (Genode::Generator &g) {
+		g.attribute("ssid", ssid);
+		if (passphrase)
+			g.attribute("passphrase", passphrase); },
+		REQUEST_TIMEOUT_S, message, [] (Node const &) { }) != OK)
+		return failed(message.string());
+
+	/* whether Chacheli changed the driver's config */
+	bool changed = true;
+	{
+		Buffer config { };
+		if (read_file(config_path, config))
+			changed = config.size() != config_before.size()
+			       || memcmp(config.start(), config_before.start(), config.size()) != 0;
+	}
 
 	using Request_detail::now_ms;
 	unsigned long const end_ms = now_ms() + CONNECT_TIMEOUT_S*1000ul;
@@ -429,15 +334,17 @@ inline int Loeffeli::Wifi::connect(char const *ssid, char const *passphrase)
 }
 
 
-inline int Loeffeli::Wifi::disconnect()
+inline int Loeffeli::Wifi::disconnect() { return request("wifi_disconnect"); }
+
+
+inline int Loeffeli::Wifi::forget(char const *ssid)
 {
-	if (!managed())
-		return failed("not managed by lf (no 'managed: yes'): ", config_path);
-
-	bool changed = false;
-	if (!write_config([&] (Genode::Generator &) { }, changed))
-		return failed("cannot write ", config_path);
-
+	Text message { };
+	if (lf_request_node("wifi_forget", [&] (Genode::Generator &g) {
+		g.attribute("ssid", ssid); },
+		REQUEST_TIMEOUT_S, message, [] (Node const &) { }) != OK)
+		return failed(message.string());
+	printf("%s\n", message.string());
 	return OK;
 }
 

@@ -69,7 +69,7 @@ namespace Loeffeli {
 		  "saved deploys (Sculpt's presets): list them, save the deploy as\n      one, load one as the deploy, delete one",
 		  Profiles::command },
 		{ "wifi", Wifi::synopsis,
-		  "the WiFi driver: switch it on or off, the access points of its\n      scan, connect to one, disconnect, the connection and IPv4 address",
+		  "the WiFi driver: switch it on or off, the access points of its\n      scan, connect to one (a saved one without passphrase), disconnect,\n      forget a saved one, the connection and IPv4 address",
 		  Wifi::command },
 		{ "network", Network::synopsis,
 		  "the wired network driver (on Qemu the second card): switch it\n      on or off, the uplink's IPv4 address",
