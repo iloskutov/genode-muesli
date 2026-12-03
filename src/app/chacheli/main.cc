@@ -59,6 +59,10 @@
  * request's 'name' as 'reason' ("bootloader": into fastboot), which the
  * board's reset driver acts on. It is answered 'done' just before.
  *
+ * Settings: the requests 'wifi_on', 'wifi_off', 'wifi_connect',
+ * 'wifi_disconnect' and 'wifi_forget' ('wifi.h', 'settings.h') switch
+ * the WiFi and connect it.
+ *
  * The binary includes sculpt_manager sources (Genode Labs, AGPL-3) and is
  * distributed under the AGPL-3 as a whole.
  */
@@ -87,6 +91,7 @@
 #include <import.h>
 #include <phone_data.h>
 #include <apps.h>
+#include <settings.h>
 
 namespace Chacheli {
 
@@ -154,6 +159,9 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 	Managed_option _managed { _vfs, *this, _last, _adopted };
 
 	Install _install { _heap, _vfs, _timer, _download, _requests, _apps };
+
+	/* the settings of the system: WiFi */
+	Settings _settings { _env, _heap, _vfs };
 
 	void _handle_timer();
 
@@ -373,6 +381,10 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 			return _apps.stop(Apps::Name(request.name))
 			     ? Answer { State::DONE,   { "stopped ", request.name } }
 			     : Answer { State::FAILED, { request.name, " was not started by lf" } };
+
+		Answer setting { };
+		if (_settings.perform_setting(request, setting))
+			return setting;
 
 		return { State::FAILED, { "unknown action: ", request.action } };
 	}

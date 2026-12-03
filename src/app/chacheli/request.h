@@ -67,6 +67,8 @@ struct Chacheli::Request
 	using Name      = String<64>;
 	using Value     = String<32>;
 	using Message   = String<128>;
+	using Ssid      = String<128>;  /* encoded, as in the driver's config */
+	using Secret    = String<64>;   /* a WPA passphrase has 8 to 63 */
 
 	enum class State { RUNNING, DONE, FAILED };
 
@@ -78,6 +80,8 @@ struct Chacheli::Request
 	Name      name;
 	Value     ram, caps, priority;
 	bool      keep, force, replace;
+	Ssid      ssid;
+	Secret    passphrase;
 
 	static Request from_node(Node const &node)
 	{
@@ -92,7 +96,9 @@ struct Chacheli::Request
 		         .priority  = node.attribute_value("priority", Value()),
 		         .keep      = node.attribute_value("keep", false),
 		         .force     = node.attribute_value("force", false),
-		         .replace   = node.attribute_value("replace", false) };
+		         .replace   = node.attribute_value("replace", false),
+		         .ssid      = node.attribute_value("ssid", Ssid()),
+		         .passphrase = node.attribute_value("passphrase", Secret()) };
 	}
 
 	/**
@@ -113,7 +119,9 @@ struct Chacheli::Request
 			{ "name",      Name::capacity()      },
 			{ "ram",       Value::capacity()     },
 			{ "caps",      Value::capacity()     },
-			{ "priority",  Value::capacity()     } };
+			{ "priority",  Value::capacity()     },
+			{ "ssid",      Ssid::capacity()      },
+			{ "passphrase", Secret::capacity()   } };
 
 		for (auto const &attr : attrs)
 			if (node.attribute_value(attr.name, String<256>()).length() > attr.capacity)
