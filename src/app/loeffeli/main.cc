@@ -27,6 +27,7 @@
 #include <profiles.h>
 #include <wifi.h>
 #include <network.h>
+#include <data.h>
 #include <proprietary.h>
 #include <phone_data.h>
 #include <lock.h>
@@ -71,6 +72,9 @@ namespace Loeffeli {
 		{ "wifi", Wifi::synopsis,
 		  "the WiFi driver: switch it on or off, the access points of its\n      scan, connect to one (a saved one without passphrase), disconnect,\n      forget a saved one, the connection and IPv4 address",
 		  Wifi::command },
+		{ "data", Data::synopsis,
+		  "mobile data: switch it on or off, its state and the network",
+		  Data::command },
 		{ "network", Network::synopsis,
 		  "the wired network driver (on Qemu the second card): switch it\n      on or off, the uplink's IPv4 address",
 		  Network::command },
