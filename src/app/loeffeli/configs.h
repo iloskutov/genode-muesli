@@ -12,8 +12,8 @@
  * /model/orig/, the files Chacheli and the image write themselves
  * ('excluded_paths') and the files whose top node has 'managed: yes',
  * but for those managed for the user ('saved_managed': the WiFi
- * connection, which Chacheli writes on requests of lf, as it writes the
- * saved networks /model/wifi_networks).
+ * connection, which Chacheli writes on requests of lf and of the Settings
+ * app, as it writes the saved networks /model/wifi_networks).
  *
  * As in Sculpt, nothing is saved by itself: a change to /model stays in
  * memory until 'lf configs save' copies it, and is gone at

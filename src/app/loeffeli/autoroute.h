@@ -141,10 +141,21 @@ namespace Loeffeli::Autoroute {
 	}
 
 	/**
-	 * Whether a route of 'type' is a permission
+	 * Whether a route of 'type' with 'label' is a permission
+	 *
+	 * Besides the types below, the channels of Chacheli's settings
+	 * (chacheli/settings.h).
 	 */
-	static inline bool permission(Id const &type)
+	static inline bool permission(Id const &type, Id const &label)
 	{
+		static char const * const settings_channels[] = {
+			"settings", "settings_answer", "settings_request" };
+
+		if (type == "rom" || type == "report")
+			for (char const *c : settings_channels)
+				if (label == c)
+					return true;
+
 		static char const * const types[] = {
 			"event", "capture", "platform", "dma", "io_mem", "io_port", "irq",
 			"trace", "vm", "usb", "usb_host", "block", "pin_state",

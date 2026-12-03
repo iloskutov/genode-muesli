@@ -501,7 +501,7 @@ inline int Loeffeli::Depot::install(Args &args)
 	list[0] = 0;
 	for (unsigned i = 0; i < prepared.count; i++) {
 		Requirement const &r = prepared.requirements[i];
-		if (r.ruled && Autoroute::permission(r.type))
+		if (r.ruled && Autoroute::permission(r.type, r.label))
 			snprintf(list + strlen(list), sizeof(list) - strlen(list), "%s%s -> %s",
 			         list[0] ? ", " : "", r.id.string(),
 			         r.candidates[r.chosen].id.string());
@@ -521,7 +521,7 @@ inline int Loeffeli::Depot::install(Args &args)
 			Requirement const &r = prepared.requirements[i];
 			printf("  %s -> %s%s%s%s\n", r.id.string(), r.candidates[r.chosen].id.string(),
 			       r.dir.length() > 1 ? ":" : "", r.dir.string(),
-			       r.ruled && Autoroute::permission(r.type) ? "  (permission)" : "");
+			       r.ruled && Autoroute::permission(r.type, r.label) ? "  (permission)" : "");
 		}
 		printf("install? [y/N] ");
 		fflush(stdout);
