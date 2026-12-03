@@ -58,8 +58,10 @@
 #
 #   phone_depot    lf depot add of both users, lf depot sync iloskutov_pixel7
 #   faenschterli   lf depot install of the shell: refused without --yes
-#                  (the permission of event -> gui), it runs with it, before
-#                  telephony (its ROMs and reports are channels of 'report')
+#                  (the permissions of event -> gui and of the settings
+#                  channels of its built-in Settings app), it runs with it,
+#                  before telephony (its ROMs and reports are channels of
+#                  'report')
 #   telephony      lf depot install of telephony: it runs, its call_state
 #                  and network_state are channels (/report/channel)
 #   apps           lf depot install of phone, mesa26_gpu-softpipe and
@@ -75,6 +77,18 @@
 #                  (off unless a component's config enables it)
 #   app_uninstall  lf depot uninstall phone: gone from the catalog and from
 #                  /model/option/apps
+#   settings_channel  Chacheli's channel 'settings': the version, the model
+#                  "Qemu virt", the storage ram, no WiFi driver, the mobile
+#                  network of telephony
+#   wifi_missing   lf wifi on fails: no WiFi driver (Qemu has none)
+#   data_on        lf data on: "mobile data on", telephony's network_state
+#                  says 'data: on'; lf data status says so
+#   data_off       lf data off: the network_state without 'data: on'
+#   settings_ui    the shell's built-in Settings: home, a tap on its tile,
+#                  on Network & internet and on the switch of mobile data:
+#                  it logs 'settings: data_on', data is on (screenshots
+#                  mueslios_settings_*.png next to the QMP socket); then
+#                  data off
 #
 # The storage: the store of
 # extent_block, the reservation file in the disk's userdata, last because
@@ -358,6 +372,7 @@ fi
 refused=$(secs=300 dev shell lf depot install iloskutov_pixel7/pkg/faenschterli 2>&1); rc_refused=$?
 out=$(secs=300 dev shell lf depot install iloskutov_pixel7/pkg/faenschterli --yes 2>&1); rc=$?
 if [ $rc_refused -ne 0 ] && grep -q "needs the permission of event -> gui" <<< "$refused" &&
+   grep -q "settings_request" <<< "$refused" &&
    [ $rc -eq 0 ] && grep -q "installed faenschterli" <<< "$out" && running faenschterli 30; then
 	pass faenschterli
 else
@@ -449,6 +464,74 @@ if [ $rc -eq 0 ] && grep -q "uninstalled phone" <<< "$out" &&
 else
 	fail app_uninstall "exit $rc, '$out'"
 fi
+
+out=$(dev shell cat /report/channel/settings 2>&1)
+if grep -qE "^settings \| version: [0-9.]+ \| model: Qemu virt \| storage: ram" <<< "$out" &&
+   grep -q "^+ wifi | driver: missing" <<< "$out" && grep -q "^+ mobile | " <<< "$out"; then
+	pass settings_channel
+else
+	fail settings_channel "'$out'"
+fi
+
+out=$(dev shell lf wifi on 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -q "no WiFi driver" <<< "$out"; then
+	pass wifi_missing
+else
+	fail wifi_missing "exit $rc, '$out'"
+fi
+
+out=$(secs=120 dev shell lf data on 2>&1); rc=$?
+status=$(dev shell lf data 2>&1)
+if [ $rc -eq 0 ] && grep -q "mobile data on" <<< "$out" &&
+   has_line /report/channel/network_state "data: on" 10 && grep -q "^data: on$" <<< "$status"; then
+	pass data_on
+else
+	fail data_on "exit $rc, '$out', '$status', '$(dev shell cat /report/channel/network_state 2>&1)'"
+fi
+
+out=$(dev shell lf data off 2>&1); rc=$?
+off=no
+for ((i = 0; i < 10; i++)); do
+	dev shell cat /report/channel/network_state 2>/dev/null | grep -q "data: on" || { off=yes; break; }
+	sleep 1
+done
+if [ $rc -eq 0 ] && grep -q "mobile data off" <<< "$out" && [ $off = yes ]; then
+	pass data_off
+else
+	fail data_off "exit $rc, '$out'"
+fi
+
+# screenshot <name>: mueslios_settings_<name>.png next to the QMP socket
+settings_shot() {
+	local shot
+	shot=$(dirname "$qmp")/mueslios_settings_$1.png
+	"$qmp_tool" "$qmp" screendump "$(realpath "$shot")" 2>/dev/null &&
+		echo "INFO   screenshot $shot"
+}
+if [ -n "$qmp" ]; then
+	"$qmp_tool" "$qmp" tap 81 1144     # home: the launcher
+	sleep 2
+	"$qmp_tool" "$qmp" tap 398 286     # Settings, the tile after glmark2_26
+	sleep 3
+	settings_shot home
+	"$qmp_tool" "$qmp" tap 270 210     # Network & internet
+	sleep 2
+	settings_shot network
+	"$qmp_tool" "$qmp" tap 470 300     # the switch of mobile data
+	tapped=no
+	for ((i = 0; i < 10; i++)); do
+		sleep 1
+		dev shell lf log -n 40 2>/dev/null | grep -q "settings: data_on" && { tapped=yes; break; }
+	done
+	sleep 2
+	settings_shot data
+	if [ $tapped = yes ] && has_line /report/channel/network_state "data: on" 10; then
+		pass settings_ui
+	else
+		fail settings_ui "tapped: $tapped, '$(dev shell cat /report/channel/network_state 2>&1)'"
+	fi
+fi
+dev shell lf data off > /dev/null 2>&1
 
 #
 # The storage, last: using it restarts the clients of default_fs_rw (adb)
