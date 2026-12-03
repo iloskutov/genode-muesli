@@ -60,8 +60,8 @@
  * board's reset driver acts on. It is answered 'done' just before.
  *
  * Settings: the requests 'wifi_on', 'wifi_off', 'wifi_connect',
- * 'wifi_disconnect' and 'wifi_forget' ('wifi.h', 'settings.h') switch
- * the WiFi and connect it.
+ * 'wifi_disconnect', 'wifi_forget' ('wifi.h') and 'data_on', 'data_off'
+ * ('mobile_data.h') come from lf ('settings.h').
  *
  * The binary includes sculpt_manager sources (Genode Labs, AGPL-3) and is
  * distributed under the AGPL-3 as a whole.
@@ -160,7 +160,7 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 
 	Install _install { _heap, _vfs, _timer, _download, _requests, _apps };
 
-	/* the settings of the system: WiFi */
+	/* the settings of the system: WiFi, mobile data */
 	Settings _settings { _env, _heap, _vfs };
 
 	void _handle_timer();
