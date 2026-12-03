@@ -61,7 +61,8 @@
  *
  * Settings: the requests 'wifi_on', 'wifi_off', 'wifi_connect',
  * 'wifi_disconnect', 'wifi_forget' ('wifi.h') and 'data_on', 'data_off'
- * ('mobile_data.h') come from lf ('settings.h').
+ * ('mobile_data.h') come from lf and, through channels of their own, from
+ * the Settings app ('settings.h').
  *
  * The binary includes sculpt_manager sources (Genode Labs, AGPL-3) and is
  * distributed under the AGPL-3 as a whole.
@@ -160,8 +161,8 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 
 	Install _install { _heap, _vfs, _timer, _download, _requests, _apps };
 
-	/* the settings of the system: WiFi, mobile data */
-	Settings _settings { _env, _heap, _vfs };
+	/* WiFi, mobile data, and the channels of the Settings app */
+	Settings _settings { _env, _heap, _vfs, Settings::Version(_sculpt_version) };
 
 	void _handle_timer();
 

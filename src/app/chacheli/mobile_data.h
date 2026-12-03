@@ -9,13 +9,18 @@
  *
  *   data_request | seq: 4 | enabled: yes
  *
- * The requests 'data_on' and 'data_off' (of lf, 'settings.h') report it
- * with the next 'seq', taken over from the channel after a restart of
- * Chacheli. They are refused while telephony reports no 'network_state'
- * (/report/channel/network_state): no telephony is installed.
+ * The requests 'data_on' and 'data_off' (of lf and of the Settings app,
+ * 'settings.h') report it with the next 'seq', taken over from the channel
+ * after a restart of Chacheli. They are refused while telephony reports no
+ * 'network_state' (/report/channel/network_state): no telephony is
+ * installed.
  *
  * Whether data is on is telephony's to tell: modem_link switches it off
  * at every start, and its 'network_state' has 'data: on' while it is on.
+ * 'gen_status' generates that state for the Settings app:
+ *
+ *   mobile | status: registered | operator: NXM | technology: LTE | bars: 3
+ *          | data: on | data_state: active
  */
 
 /*
@@ -44,6 +49,8 @@ class Chacheli::Mobile_data : Noncopyable
 		using Answer = Request::Answer;
 		using State  = Request::State;
 
+		struct Observer : Interface { virtual void mobile_changed() = 0; };
+
 		static constexpr char const *state_path   = "/report/channel/network_state";
 		static constexpr char const *request_path = "/report/channel/data_request";
 
@@ -51,6 +58,7 @@ class Chacheli::Mobile_data : Noncopyable
 
 		Allocator   &_alloc;
 		Sculpt::Vfs &_vfs;
+		Observer    &_observer;
 
 		Expanding_reporter _reporter;
 
@@ -72,6 +80,11 @@ class Chacheli::Mobile_data : Noncopyable
 			return found;
 		}
 
+		void _handle(Node const &) { _observer.mobile_changed(); }
+
+		Sculpt::Vfs::Handler<Mobile_data> _state_handler {
+			_vfs, state_path, *this, &Mobile_data::_handle };
+
 		Answer _switch(bool enabled)
 		{
 			if (!_with_file(state_path, [] (Node const &) { }))
@@ -86,9 +99,9 @@ class Chacheli::Mobile_data : Noncopyable
 
 	public:
 
-		Mobile_data(Env &env, Allocator &alloc, Sculpt::Vfs &vfs)
+		Mobile_data(Env &env, Allocator &alloc, Sculpt::Vfs &vfs, Observer &observer)
 		:
-			_alloc(alloc), _vfs(vfs),
+			_alloc(alloc), _vfs(vfs), _observer(observer),
 			_reporter(env, "data_request", "data_request")
 		{
 			/* the requests of a predecessor */
@@ -106,6 +119,15 @@ class Chacheli::Mobile_data : Noncopyable
 			else return false;
 
 			return true;
+		}
+
+		void gen_status(Generator &g)
+		{
+			_with_file(state_path, [&] (Node const &state) {
+				g.node("mobile", [&] {
+					g.node_attributes(state);
+					if (!state.has_attribute("data"))
+						g.attribute("data", "off"); }); });
 		}
 };
 

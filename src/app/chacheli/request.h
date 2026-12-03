@@ -304,9 +304,15 @@ class Chacheli::Requests : Noncopyable
 
 	public:
 
-		Requests(Env &env, Allocator &alloc, Action &action)
+		/**
+		 * Constructor
+		 *
+		 * \param report  label of the report of the answers
+		 */
+		Requests(Env &env, Allocator &alloc, Action &action,
+		         char const *report = "request")
 		:
-			_action(action), _alloc(alloc), _reporter(env, "request", "request")
+			_action(action), _alloc(alloc), _reporter(env, "request", report)
 		{ }
 
 		/**

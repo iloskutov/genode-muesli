@@ -1,4 +1,4 @@
-config | block_server: extent_block
+config | block_server: extent_block | model: Pixel 7
 + partition store | format: yes
 + import | device: panther | timeout_s: 600
 -

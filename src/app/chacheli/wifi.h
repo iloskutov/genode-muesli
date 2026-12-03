@@ -5,8 +5,8 @@
  *
  * WiFi is the child 'wifi' of its own option /model/option/wifi
  * ('enabled: no' in the image, not in the board option, whose saved copy
- * would hide the image's next board option). The requests of lf
- * ('settings.h') edit the model as Sculpt's manager does:
+ * would hide the image's next board option). The requests of lf and of
+ * the Settings app ('settings.h') edit the model as Sculpt's manager does:
  *
  *   wifi_on          unblocks the radio, and the first time sets the
  *                    child's 'enabled' (Sculpt's 'nic_target' edit), so
@@ -28,8 +28,8 @@
  *                    connection to it ended
  *
  * They are done at once: the driver's state report /report/wifi/state
- * tells whether a connection came up ('lf wifi connect' waits for it).
- * The driver's config is edited only while it
+ * tells whether a connection came up ('lf wifi connect' waits for it, the
+ * Settings app shows it). The driver's config is edited only while it
  * says 'managed: yes' (or is empty), else it is the user's file.
  *
  * Saved networks (a MüesliOS extension, Sculpt keeps one network): every
@@ -45,7 +45,17 @@
  * itself: after a reboot the driver joins the network of its config. As every model file, both survive a
  * reboot only by 'lf configs save'. The passphrases are plain text in the
  * model, as in Sculpt.
-
+ *
+ * 'gen_status' generates what the Settings app shows: the driver, the
+ * connection, the IPv4 address of the router's uplink domain
+ * (/report/network/state, the driver's uplink session is in that domain),
+ * the access points (one per ssid, the best quality) and the saved
+ * networks, without their passphrases:
+ *
+ *   wifi | driver: on | state: connected | ssid: Home | quality: 70
+ *        | ipv4: 192.168.1.23/24
+ *   + accesspoint | ssid: Home | protection: WPA2 | quality: 70 | saved: yes
+ *   + saved       | ssid: Home | protection: WPA2
  */
 
 /*
@@ -74,10 +84,14 @@ class Chacheli::Wifi : Noncopyable
 		using Answer = Request::Answer;
 		using State  = Request::State;
 
+		struct Observer : Interface { virtual void wifi_changed() = 0; };
+
 		static constexpr char const *option_path   = "/model/option/wifi";
 		static constexpr char const *config_path   = "/model/child/wifi";
 		static constexpr char const *networks_path = "/model/wifi_networks";
 		static constexpr char const *aps_path      = "/report/wifi/accesspoints";
+		static constexpr char const *state_path    = "/report/wifi/state";
+		static constexpr char const *network_path  = "/report/network/state";
 
 		enum class Driver { MISSING, ON, OFF };
 
@@ -85,6 +99,7 @@ class Chacheli::Wifi : Noncopyable
 
 		Allocator   &_alloc;
 		Sculpt::Vfs &_vfs;
+		Observer    &_observer;
 
 		/* the saved networks, the last one connected to first */
 		static constexpr unsigned MAX_SAVED = 32;
@@ -269,6 +284,14 @@ class Chacheli::Wifi : Noncopyable
 			return result;
 		}
 
+		void _handle(Node const &) { _observer.wifi_changed(); }
+
+		Sculpt::Vfs::Handler<Wifi> _option_handler   { _vfs, option_path,   *this, &Wifi::_handle };
+		Sculpt::Vfs::Handler<Wifi> _config_handler   { _vfs, config_path,   *this, &Wifi::_handle };
+		Sculpt::Vfs::Handler<Wifi> _state_handler    { _vfs, state_path,    *this, &Wifi::_handle };
+		Sculpt::Vfs::Handler<Wifi> _aps_handler      { _vfs, aps_path,      *this, &Wifi::_handle };
+		Sculpt::Vfs::Handler<Wifi> _network_handler  { _vfs, network_path,  *this, &Wifi::_handle };
+
 		static Answer _failed(auto &&... args) { return { State::FAILED, { args... } }; }
 		static Answer _done  (auto &&... args) { return { State::DONE,   { args... } }; }
 
@@ -279,7 +302,8 @@ class Chacheli::Wifi : Noncopyable
 
 	public:
 
-		Wifi(Allocator &alloc, Sculpt::Vfs &vfs) : _alloc(alloc), _vfs(vfs) { }
+		Wifi(Allocator &alloc, Sculpt::Vfs &vfs, Observer &observer)
+		: _alloc(alloc), _vfs(vfs), _observer(observer) { }
 
 		/**
 		 * Whether the option has a child 'wifi' and whether it is enabled
@@ -315,6 +339,23 @@ class Chacheli::Wifi : Noncopyable
 			return true;
 		}
 
+		/**
+		 * IPv4 address of the router's uplink domain, empty without one
+		 */
+		Value uplink_ipv4()
+		{
+			Value ipv4 { };
+			_with_file(network_path, [&] (Node const &state) {
+				state.for_each_sub_node("domain", [&] (Node const &domain) {
+					if (domain.attribute_value("name", Value()) == "uplink")
+						ipv4 = domain.attribute_value("ipv4", Value()); }); });
+
+			if (ipv4.length() <= 1 || ipv4 == "0.0.0.0/32")
+				return { };
+			return ipv4;
+		}
+
+		void gen_status(Generator &g);
 };
 
 
@@ -438,5 +479,84 @@ inline Chacheli::Wifi::Answer Chacheli::Wifi::_forget(Ssid const &ssid)
 	return _done("forgot ", ssid);
 }
 
+
+inline void Chacheli::Wifi::gen_status(Generator &g)
+{
+	Driver const d = driver();
+
+	g.node("wifi", [&] {
+		g.attribute("driver", d == Driver::MISSING ? "missing"
+		                    : on()                 ? "on" : "off");
+		if (!on())
+			return;
+
+		bool connected = false;
+		_with_file(state_path, [&] (Node const &state) {
+			state.with_optional_sub_node("accesspoint", [&] (Node const &ap) {
+				Value const s = ap.attribute_value("state", Value());
+				connected = (s == "connected");
+				if (s.valid())
+					g.attribute("state", s);
+				if (s.valid() && s != "disconnected")
+					g.attribute("ssid", ap.attribute_value("ssid", Ssid()));
+				if (ap.has_attribute("quality"))
+					g.attribute("quality", ap.attribute_value("quality", 0u));
+				if (ap.attribute_value("auth_failure", false))
+					g.attribute("auth_failure", true);
+				if (ap.attribute_value("not_found", false))
+					g.attribute("not_found", true); }); });
+
+		/* the uplink keeps its address for a while after a disconnect */
+		Value const ipv4 = uplink_ipv4();
+		if (connected && ipv4.valid())
+			g.attribute("ipv4", ipv4);
+
+		_read_saved();
+
+		/* one access point per ssid, the best quality, best first */
+		struct Ap { Ssid ssid { }; Value protection { }; unsigned quality = 0; };
+		static constexpr unsigned MAX_APS = 32;
+		Ap       aps[MAX_APS] { };
+		unsigned num_aps = 0;
+
+		_with_file(aps_path, [&] (Node const &report) {
+			report.for_each_sub_node("accesspoint", [&] (Node const &node) {
+				Ap const ap { .ssid       = node.attribute_value("ssid", Ssid()),
+				              .protection = _protection(node),
+				              .quality    = node.attribute_value("quality", 0u) };
+				if (!ap.ssid.valid())
+					return;
+
+				/* the entry of the ssid, else a new one */
+				unsigned i = 0;
+				while (i < num_aps && aps[i].ssid != ap.ssid)
+					i++;
+				if (i < num_aps && aps[i].quality >= ap.quality)
+					return;
+				if (i == num_aps) {
+					if (num_aps == MAX_APS)
+						return;
+					num_aps++;
+				}
+
+				/* move it up to its place */
+				for (; i > 0 && aps[i - 1].quality < ap.quality; i--)
+					aps[i] = aps[i - 1];
+				aps[i] = ap; }); });
+
+		for (unsigned i = 0; i < num_aps; i++)
+			g.node("accesspoint", [&] {
+				g.attribute("ssid",       aps[i].ssid);
+				g.attribute("protection", aps[i].protection);
+				g.attribute("quality",    aps[i].quality);
+				if (_saved_index(aps[i].ssid) >= 0)
+					g.attribute("saved", true); });
+
+		for (unsigned i = 0; i < _num_saved; i++)
+			g.node("saved", [&] {
+				g.attribute("ssid", _saved[i].ssid);
+				g.attribute("protection", _saved[i].protection); });
+	});
+}
 
 #endif /* _WIFI_H_ */

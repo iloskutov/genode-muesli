@@ -105,11 +105,13 @@ option
   . system of the used partition) is in Chacheli's option
   . /model/option/managed; its probes 'probe -> <P>' go to the block
   . server of the partitions, whose policy makes them read-only; its
-  . report data_request is telephony's channel
+  . reports for the Settings app and telephony are channels
   + connect
     + fs model  | + child model  | identity: rw
     + fs report | + child report
-    + report data_request | + child report | label: channel -> data_request
+    + report settings        | + child report | label: channel -> settings
+    + report settings_answer | + child report | label: channel -> settings_answer
+    + report data_request    | + child report | label: channel -> data_request
     + report    | + child report
     + block     | + child extent_block
     + rom       | + parent
