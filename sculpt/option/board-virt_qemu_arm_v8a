@@ -34,6 +34,18 @@ option
     + dma      | + child platform
     + uplink   | + child network | label: nic
     + rom      | + parent
++ child uplinks | binary: uplinks | ram: 2M | caps: 100 | priority: driver
+  . the router's config from the template child/network: the uplink is
+  . 'wifi' (nic1), there is no modem
+  + config
+  + connect
+    + rom network      | + child model  | label: child/network
+    + rom router_state | + child report | label: network/state
+    + rom wifi_state   | + child report | label: wifi/state
+    + rom modem_state  | + child report | label: channel/modem_state
+    + report           | + child report
+    + rom              | + parent
+
 + child rtc | binary: dummy_rtc | ram: 1M | caps: 100 | priority: driver
   . the wall clock (no driver for Qemu's pl031 yet): a fixed start time
   + provides | + rtc

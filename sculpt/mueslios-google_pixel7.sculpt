@@ -14,8 +14,8 @@ event_filter: mueslios
 font:         mueslios
 
 # boot modules built from this tree; loeffeli is the shell's /bin/lf,
-# chacheli the headless manager
-build: app/loeffeli app/chacheli
+# chacheli the headless manager, uplinks the router's config
+build: app/loeffeli app/chacheli app/uplinks
 
 # drivers of the board option
 build: driver/platform/gs201 driver/pin/gs201 driver/rtc/dummy

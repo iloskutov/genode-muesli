@@ -21,8 +21,9 @@
  * the update child runs whenever it can (Sculpt's '_update_needed').
  *
  * The update child runs (Sculpt's '_update_running') while the storage is
- * used and prepared, the network is up (the domain 'uplink' of
- * /report/network/state has an IPv4 address) and a download is in
+ * used and prepared, the network is up (an uplink domain of the router,
+ * 'wifi' or 'mobile' of /report/network/state, has an IPv4 address, see
+ * app/uplinks) and a download is in
  * flight. An index update first removes the index and its quarantined
  * copies in /public with fs_tool, then downloads it. The download
  * manager's report /report/update/state tells done, failed, unavailable
@@ -68,7 +69,6 @@
 #include <model/build_info.h>
 #include <model/child_exit_state.h>
 #include <model/index_update_queue.h>
-#include <model/nic_state.h>
 
 namespace Chacheli {
 
@@ -202,7 +202,15 @@ class Chacheli::Download : Noncopyable
 
 		void _handle_network(Node const &state)
 		{
-			bool const ready = Sculpt::Nic_state::from_node(state).ready();
+			bool ready = false;
+			state.for_each_sub_node("domain", [&] (Node const &domain) {
+				using Name = String<16>;
+				using Ipv4 = String<32>;
+				Name const name = domain.attribute_value("name", Name());
+				Ipv4 const ipv4 = domain.attribute_value("ipv4", Ipv4());
+				if ((name == "wifi" || name == "mobile")
+				 && ipv4.valid() && ipv4 != "0.0.0.0/32")
+					ready = true; });
 			if (ready == _network_ready)
 				return;
 

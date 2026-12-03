@@ -5,20 +5,11 @@ option
   . nodes for the phone's own daemons of the pkg modem_stack, which boot
   . the modem and talk to it (lf depot install .../pkg/modem_stack); each
   . daemon may open the nodes of its policy, as in the phone demo
-  . (repos/pixel/run/modem_stack.inc 'modem_chardev_policies')
+  . (repos/pixel/run/modem_stack.inc 'modem_chardev_policies'). Its
+  . config comes from 'uplinks' (option board), with the 'uplink' node of
+  . the active data context: the Uplink session to the router's domain
+  . 'mobile'
   + provides | + android_chardev
-  + config
-    + policy | label_prefix: modem_stack -> modem_orchestrator -> cpboot-daemon
-      + node | prefix: umts_boot
-    + policy | label_prefix: modem_stack -> modem_orchestrator -> RFS-daemon
-      + node | name: umts_rfs0
-      + node | name: umts_boot0
-    + policy | label_prefix: modem_stack -> modem_orchestrator -> ril-daemon
-      + node | prefix: umts_
-      + node | prefix: oem_
-    + policy | label_prefix: modem_stack -> modem_orchestrator -> init.shared_modem_platform
-      + node | prefix: umts_
-      + node | prefix: oem_
   + connect
     + platform    | + child platform
     + dma         | + child platform
@@ -26,6 +17,8 @@ option
     + pin_control | + child gs201_pio
     + irq         | + child gs201_pio
     + rom dtb     | + parent | label: pixel_modem-google_pixel7.dtb
+    + rom config  | + child report | label: uplinks/modem_config
+    + uplink      | + child network
     + rom         | + parent
 
 + child modem_fw | binary: vfs | ram: 64M | caps: 1000 | priority: driver

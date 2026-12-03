@@ -21,7 +21,7 @@
  * protection, quality, 'saved'), best quality first; the driver scans by
  * itself ('scan_interval'). 'status' (also without a subcommand) prints
  * whether the driver is on, its state report and the IPv4 address of the
- * router's uplink domain (/report/network/state, the driver's uplink
+ * router's domain 'wifi' (/report/network/state, the driver's uplink
  * session is in that domain).
  */
 
@@ -254,7 +254,7 @@ inline int Loeffeli::Wifi::status()
 	Value ipv4 { };
 	if (read_file(network_path, buffer))
 		Node(buffer.span()).for_each_sub_node("domain", [&] (Node const &domain) {
-			if (domain.attribute_value("name", Value()) == "uplink")
+			if (domain.attribute_value("name", Value()) == "wifi")
 				ipv4 = domain.attribute_value("ipv4", Value()); });
 
 	/* the uplink keeps its address for a while after a disconnect */

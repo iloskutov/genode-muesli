@@ -47,7 +47,7 @@
  * model, as in Sculpt.
  *
  * 'gen_status' generates what the Settings app shows: the driver, the
- * connection, the IPv4 address of the router's uplink domain
+ * connection, the IPv4 address of the router's domain 'wifi'
  * (/report/network/state, the driver's uplink session is in that domain),
  * the access points (one per ssid, the best quality) and the saved
  * networks, without their passphrases:
@@ -340,14 +340,14 @@ class Chacheli::Wifi : Noncopyable
 		}
 
 		/**
-		 * IPv4 address of the router's uplink domain, empty without one
+		 * IPv4 address of the router's domain 'wifi', empty without one
 		 */
 		Value uplink_ipv4()
 		{
 			Value ipv4 { };
 			_with_file(network_path, [&] (Node const &state) {
 				state.for_each_sub_node("domain", [&] (Node const &domain) {
-					if (domain.attribute_value("name", Value()) == "uplink")
+					if (domain.attribute_value("name", Value()) == "wifi")
 						ipv4 = domain.attribute_value("ipv4", Value()); }); });
 
 			if (ipv4.length() <= 1 || ipv4 == "0.0.0.0/32")

@@ -8,11 +8,11 @@
  * network card, the stand-in for the phone's WiFi). 'on' and 'off' set its
  * 'enabled' attribute with the edit of Sculpt's 'nic_target'
  * (gems/src/app/sculpt_manager/main.cc), depot_deploy then starts or stops
- * the driver. 'on' waits up to UPLINK_TIMEOUT_S for the router's uplink
- * domain to get an IPv4 address by DHCP (/report/network/state).
+ * the driver. 'on' waits up to UPLINK_TIMEOUT_S for the router's domain
+ * 'wifi', where the card stands for the phone's WiFi, to get an IPv4
+ * address by DHCP (/report/network/state).
  *
- * 'status' prints whether the driver is on and the IPv4 address of the
- * uplink. The WiFi of the phone is 'lf wifi'.
+ * 'status' prints whether the driver is on and that IPv4 address. The WiFi of the phone is 'lf wifi'.
  */
 
 /*
@@ -59,7 +59,7 @@ namespace Loeffeli::Network {
 	}
 
 	/**
-	 * IPv4 address of the router's uplink domain, empty without one
+	 * IPv4 address of the router's domain 'wifi', empty without one
 	 */
 	static inline Value uplink_ipv4()
 	{
@@ -68,7 +68,7 @@ namespace Loeffeli::Network {
 		Buffer buffer { };
 		if (read_file(network_path, buffer))
 			Node(buffer.span()).for_each_sub_node("domain", [&] (Node const &domain) {
-				if (domain.attribute_value("name", Value()) == "uplink")
+				if (domain.attribute_value("name", Value()) == "wifi")
 					ipv4 = domain.attribute_value("ipv4", Value()); });
 
 		if (ipv4.length() <= 1 || ipv4 == "0.0.0.0/32")

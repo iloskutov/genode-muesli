@@ -238,6 +238,32 @@ option
     + event     | + child event_filter | label: keys
     + rom       | + parent
 
++ child uplinks | binary: uplinks | ram: 2M | caps: 100 | priority: driver
+  . the router's config from the template child/network: the uplink is
+  . 'wifi' while it has an address, else 'mobile' while the modem's data
+  . context is active; the config of the modem driver (option modem):
+  . the device nodes of the daemons, and the context's interface
+  + config
+    + modem
+      + policy | label_prefix: modem_stack -> modem_orchestrator -> cpboot-daemon
+        + node | prefix: umts_boot
+      + policy | label_prefix: modem_stack -> modem_orchestrator -> RFS-daemon
+        + node | name: umts_rfs0
+        + node | name: umts_boot0
+      + policy | label_prefix: modem_stack -> modem_orchestrator -> ril-daemon
+        + node | prefix: umts_
+        + node | prefix: oem_
+      + policy | label_prefix: modem_stack -> modem_orchestrator -> init.shared_modem_platform
+        + node | prefix: umts_
+        + node | prefix: oem_
+  + connect
+    + rom network      | + child model  | label: child/network
+    + rom router_state | + child report | label: network/state
+    + rom wifi_state   | + child report | label: wifi/state
+    + rom modem_state  | + child report | label: channel/modem_state
+    + report           | + child report
+    + rom              | + parent
+
 + child rtc | binary: dummy_rtc | ram: 1M | caps: 100 | priority: driver
   . the wall clock of the apps, a fixed start time as on Qemu
   + provides | + rtc

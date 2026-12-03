@@ -47,7 +47,7 @@ option
     + uplink
   + connect
     + rom nic_router | + parent      | . no anchor in graph
-    + rom config     | + child model | label: child/network
+    + rom config     | + child report | label: uplinks/router_config
     + report         | + child report
 
 + child ram_fs | binary: vfs | ram: 256M | caps: 300 | priority: media
