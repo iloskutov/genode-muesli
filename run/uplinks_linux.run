@@ -1,0 +1,113 @@
+#
+# The router's config of 'uplinks' on Linux
+#
+# 'dynamic_rom' plays the router's, the WiFi driver's and the modem's
+# state: WiFi connected with an address; WiFi disconnected, its address
+# still in the router's state, and the data context of the modem active;
+# WiFi connected again. 'report_rom' logs the router's and the modem
+# driver's config that 'uplinks' generates from the template of
+# sculpt/network/muesli. The test passes when the uplink goes from 'wifi'
+# to 'mobile' and back, the router's config has the domain 'mobile' with
+# the context's address and the DNS servers of the context while mobile
+# is the uplink, and the modem driver's config the context's interface.
+#
+#   make run/uplinks_linux KERNEL=linux BOARD=linux
+#
+
+assert {[have_spec linux]}
+
+build { core init lib/ld timer server/report_rom server/dynamic_rom app/uplinks }
+
+create_boot_directory
+
+install_config {
+config
++ parent-provides
+  + service ROM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+
++ default-route
+  + service Timer | + child timer
+  + any-service
+    + parent
+    + any-child
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+
++ start report_rom | ram: 2M
+  + provides
+    + service Report
+    + service ROM
+  + config | verbose: yes
+
++ start dynamic_rom | ram: 4M
+  + provides | + service ROM
+  + config
+    + rom router_state
+      + inline | + state
+               |   + domain wifi | ipv4: 192.168.1.5/24
+      + sleep  | milliseconds: 2000
+      + sleep  | milliseconds: 3600000
+    + rom wifi_state
+      + inline | + state
+               |   + accesspoint | ssid: Home | state: connected
+      + sleep  | milliseconds: 2000
+      + inline | + state
+               |   + accesspoint | ssid: Home | state: disconnected | rfkilled: true
+      + sleep  | milliseconds: 2000
+      + inline | + state
+               |   + accesspoint | ssid: Home | state: connected
+      + sleep  | milliseconds: 3600000
+    + rom modem_state
+      + inline | + modem | power: on
+      + sleep  | milliseconds: 1000
+      + inline | + modem | power: on
+               |   + data
+               |     + context | apn: internet | state: active | ifname: rmnet1
+               |       + ipv4 | address: 100.64.1.2/32 | dns: 1.1.1.1,8.8.8.8
+      + sleep  | milliseconds: 3600000
+
++ start uplinks
+  + config
+    + modem
+      + policy | label_prefix: cbd
+        + node | prefix: umts_boot
+  + route
+    + service ROM    | label: router_state | + child dynamic_rom
+    + service ROM    | label: wifi_state   | + child dynamic_rom
+    + service ROM    | label: modem_state  | + child dynamic_rom
+    + service Report                       | + child report_rom
+    + any-service | + parent
+-
+}
+
+copy_file [genode_dir]/repos/muesli/sculpt/network/muesli [run_dir]/genode/network
+
+build_boot_image [build_artifacts]
+
+append qemu_args " -nographic "
+
+run_genode_until {uplink: wifi.*uplink: mobile.*uplink: wifi.*\n} 20
+
+set out $output
+
+proc expect { pattern what } {
+	global out
+	if {![regexp $pattern $out]} {
+		puts stderr "Error: $what"
+		exit 1 } }
+
+expect {uplink: mobile \(rmnet1 100\.64\.1\.2/32\)} "no switch to mobile"
+expect {domain mobile \| interface: 100\.64\.1\.2/32 \| gateway: 10\.0\.0\.1 \| use_arp: false} \
+       "no domain mobile with the context's address"
+expect {dns-server \| ip: 1\.1\.1\.1.*dns-server \| ip: 8\.8\.8\.8} \
+       "no DNS servers of the context"
+expect {permit-any \| domain: mobile} "the default domain not to mobile"
+expect {uplink \| interface: rmnet1} "no uplink of the modem driver"
+
+puts "uplinks: all expectations met"
