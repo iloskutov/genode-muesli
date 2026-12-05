@@ -16,7 +16,8 @@ each thread are balanced (an end may come first: tracing started within
 a call). Each <process> must appear with at least one duration, each
 !<process> with no event but counters, each %<process> with a thread in
 context switches, each =<process> with the counters ram and caps. Context switches must name known threads, an idle side
-carries an Int32 weight argument. Prints the length of the trace, the number of records and events, and the
+carries an Int32 weight argument. A string index must be defined by a
+string record before its use. Prints the length of the trace, the number of records and events, and the
 processes with their events and counters. Exit status 1 on an error.
 """
 
@@ -32,12 +33,17 @@ def fail(msg):
     sys.exit(1)
 
 
+strings = {}                    # index -> string of the string table
+
+
 def string(data, pos, ref):
-    """Inline string of a string ref at 'pos', its length in bytes padded"""
+    """String of a string ref at 'pos', the length of its inline bytes padded"""
     if ref == 0:
         return "", 0
     if not ref & 0x8000:
-        fail(f"indexed string ref {ref} (fxt_trace writes inline strings)")
+        if ref not in strings:
+            fail(f"string index {ref} at {pos} without its string record")
+        return strings[ref], 0
     n = ref & 0x7fff
     return data[pos:pos + n].decode("utf-8", "replace"), (n + 7) // 8 * 8
 
@@ -78,6 +84,12 @@ def main():
 
         if rtype == 1:
             ticks_per_s = struct.unpack_from("<Q", data, body)[0]
+
+        elif rtype == 2:
+            index = (header >> 16) & 0x7fff
+            if index == 0:
+                fail(f"string record at {pos} with index 0")
+            strings[index], _ = string(data, body, 0x8000 | ((header >> 32) & 0x7fff))
 
         elif rtype == 7:
             otype = (header >> 16) & 0xff

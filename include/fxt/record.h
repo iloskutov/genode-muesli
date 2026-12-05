@@ -6,8 +6,9 @@
  * The subset of FXT that fxt_trace and the trace policy 'fxt' write, as
  * Perfetto reads it: the magic number, the tick rate, kernel objects that
  * name processes and threads, events (instant, duration begin and end,
- * counters) with inline threads, inline strings and 64-bit arguments, and
- * context switches.
+ * counters) with inline threads and 64-bit arguments, and context
+ * switches. Names are inline strings, or indices into the string table
+ * (string records) where a name has an index argument other than 0.
  * Free of library code (Genode's memcpy is inline), so that a trace
  * policy can use it.
  *
@@ -33,6 +34,7 @@ namespace Fxt {
 		MAGIC = 0x0016547846040010ULL,
 
 		RECORD_INIT          = 1,
+		RECORD_STRING        = 2,
 		RECORD_EVENT         = 4,
 		RECORD_KERNEL_OBJECT = 7,
 		RECORD_SCHEDULING    = 8,
@@ -58,6 +60,7 @@ namespace Fxt {
 		OBJ_THREAD  = 2,
 
 		MAX_STRING = 0x7fff,
+		MAX_STRING_INDEX = 0x7fff,
 	};
 
 	/* offset of the process and thread koid words in an event record */
@@ -75,6 +78,10 @@ namespace Fxt {
 	static inline uint64_t words(size_t len) { return (len + 7) / 8; }
 
 	static inline uint64_t inline_ref(size_t len) { return len ? (0x8000 | len) : 0; }
+
+	/* string ref of an index into the string table, or of an inline string */
+	static inline uint64_t string_ref(uint64_t index, size_t len) {
+		return index ? index : inline_ref(len); }
 
 	static inline uint64_t ticks()
 	{
@@ -125,15 +132,19 @@ struct Fxt::Writer
 		char const *name;
 		uint64_t    type;    /* ARG_UINT64, ARG_DOUBLE, ARG_KOID */
 		uint64_t    value;   /* bits of the double for ARG_DOUBLE */
+		uint64_t    name_index = 0;   /* in place of 'name' */
 	};
 
+	static size_t arg_name_len(Arg const &a) {
+		return a.name_index ? 0 : length(a.name, 32); }
+
 	static uint64_t arg_words(Arg const &a) {
-		return 2 + words(length(a.name, 32)); }
+		return 2 + words(arg_name_len(a)); }
 
 	void arg(Arg const &a)
 	{
-		size_t const len = length(a.name, 32);
-		word(a.type | arg_words(a) << 4 | inline_ref(len) << 16);
+		size_t const len = arg_name_len(a);
+		word(a.type | arg_words(a) << 4 | string_ref(a.name_index, len) << 16);
 		string(a.name, len);
 		word(a.value);
 	}
@@ -144,17 +155,17 @@ struct Fxt::Writer
 	}
 
 	/**
-	 * Event with an inline thread, no category, an inline name, and up to
-	 * one argument
+	 * Event with an inline thread, no category, a name, and up to one
+	 * argument; with 'name_index', 'name_len' is 0
 	 */
 	void event(uint64_t type, uint64_t time, uint64_t pid, uint64_t tid,
 	           char const *name, size_t name_len, Arg const *a = nullptr,
-	           uint64_t counter_id = 0)
+	           uint64_t counter_id = 0, uint64_t name_index = 0)
 	{
 		bool const counter = (type == EVENT_COUNTER);
 		word(RECORD_EVENT | (event_size(name_len, a, counter) / 8) << 4
 		     | type << 16 | uint64_t(a ? 1 : 0) << 20
-		     | inline_ref(name_len) << 48);
+		     | string_ref(name_index, name_len) << 48);
 		word(time);
 		word(pid);
 		word(tid);
@@ -181,10 +192,10 @@ struct Fxt::Writer
 	}
 
 	/* argument of type ARG_INT32, the value in its header word */
-	void arg_int32(char const *name, Genode::int32_t value)
+	void arg_int32(char const *name, Genode::int32_t value, uint64_t name_index = 0)
 	{
-		size_t const len = length(name, 32);
-		word(ARG_INT32 | (1 + words(len)) << 4 | inline_ref(len) << 16
+		size_t const len = name_index ? 0 : length(name, 32);
+		word(ARG_INT32 | (1 + words(len)) << 4 | string_ref(name_index, len) << 16
 		     | uint64_t(Genode::uint32_t(value)) << 32);
 		string(name, len);
 	}
@@ -192,25 +203,43 @@ struct Fxt::Writer
 	/* Perfetto takes a thread of this weight for the idle thread */
 	enum : Genode::int32_t { IDLE_WEIGHT = -0x7fffffff - 1 };
 
-	static size_t context_switch_size(bool out_idle, bool in_idle) {
-		return 8*(4 + (out_idle ? 3 : 0) + (in_idle ? 3 : 0)); }
+	/* 'indexed': the names of the weights are in the string table */
+	static size_t context_switch_size(bool out_idle, bool in_idle, bool indexed = false)
+	{
+		unsigned const side = indexed ? 1 : 3;
+		return 8*(4 + (out_idle ? side : 0) + (in_idle ? side : 0));
+	}
+
+	struct Weight_names { uint64_t outgoing, incoming; };   /* indices */
 
 	/**
 	 * Context switch on 'cpu' from thread 'out', left in 'out_state', to
 	 * 'in'; an idle side carries the weight IDLE_WEIGHT
 	 */
 	void context_switch(unsigned cpu, uint64_t out_state, uint64_t time,
-	                    uint64_t out, bool out_idle, uint64_t in, bool in_idle)
+	                    uint64_t out, bool out_idle, uint64_t in, bool in_idle,
+	                    Weight_names names = { 0, 0 })
 	{
+		bool const indexed = names.outgoing && names.incoming;
 		uint64_t const args = (out_idle ? 1 : 0) + (in_idle ? 1 : 0);
-		word(RECORD_SCHEDULING | (context_switch_size(out_idle, in_idle) / 8) << 4
+		word(RECORD_SCHEDULING | (context_switch_size(out_idle, in_idle, indexed) / 8) << 4
 		     | args << 16 | uint64_t(cpu & 0xffff) << 20 | (out_state & 0xf) << 36
 		     | uint64_t(SCHED_CONTEXT_SWITCH) << 60);
 		word(time);
 		word(out);
 		word(in);
-		if (out_idle) arg_int32("outgoing_weight", IDLE_WEIGHT);
-		if (in_idle)  arg_int32("incoming_weight", IDLE_WEIGHT);
+		if (out_idle) arg_int32("outgoing_weight", IDLE_WEIGHT, indexed ? names.outgoing : 0);
+		if (in_idle)  arg_int32("incoming_weight", IDLE_WEIGHT, indexed ? names.incoming : 0);
+	}
+
+	static size_t string_record_size(size_t len) { return 8*(1 + words(len)); }
+
+	/* entry 'index' (1 to MAX_STRING_INDEX) of the string table */
+	void string_record(uint64_t index, char const *s, size_t len)
+	{
+		word(RECORD_STRING | (string_record_size(len) / 8) << 4
+		     | (index & MAX_STRING_INDEX) << 16 | uint64_t(len & MAX_STRING) << 32);
+		string(s, len);
 	}
 
 	void magic() { word(MAGIC); }

@@ -9,7 +9,8 @@
  * buffer. Events that a thread wrote over before they were copied appear
  * as an instant event "lost events" on that thread.
  * Every 'period_ms' it copies the events of all buffers into the file
- * /trace/<n>.fxt, and samples the execution time of every thread, also of
+ * /trace/<n>.fxt, the names of events, counters and arguments as indices
+ * into the file's string table, and samples the execution time of every thread, also of
  * core's and the kernel's, as counters: the load of each CPU, of each
  * component, and (with 'threads: yes') of each thread of the 'processes',
  * in percent of one CPU. With the ROM "cpufreq" of gs201_platform, also the frequency and
@@ -73,6 +74,7 @@
 #include <base/heap.h>
 #include <dataspace/client.h>
 #include <fxt/record.h>
+#include <hash/fnv.h>
 #include <os/vfs.h>
 #include <rom_session/connection.h>
 #include <timer_session/connection.h>
@@ -486,6 +488,56 @@ struct Fxt_trace::Main
 		_lost_threads++;
 	}
 
+	/*
+	 * String table: each name gets an index at its first use, defined by a
+	 * string record written before that use. A flight-recorder file gets
+	 * the whole table first. Names beyond its size stay inline.
+	 */
+	enum { STRINGS = 4096, STRING_SLOTS = 2*STRINGS, MAX_STRING_LEN = 120 };
+
+	struct String_entry { char const *s; size_t len; };
+
+	String_entry * const _strings      = new (_heap) String_entry[STRINGS] { };
+	uint16_t     * const _string_slots = new (_heap) uint16_t[STRING_SLOTS] { };
+	unsigned             _string_count = 0;
+
+	void _write_string(unsigned index)
+	{
+		String_entry const &e = _strings[index];
+		Fxt::Writer w = _writer(Fxt::Writer::string_record_size(e.len));
+		w.string_record(index, e.s, e.len);
+		_commit(w);
+	}
+
+	/* index of a name, 0 if it stays inline; may write a string record */
+	uint64_t _string(char const *s, size_t len)
+	{
+		if (!len || len > MAX_STRING_LEN)
+			return 0;
+
+		uint32_t const hash = Hash::fnv1a_32(s, len);
+
+		for (unsigned i = 0; i < STRING_SLOTS; i++) {
+			uint16_t &slot = _string_slots[(hash + i) % STRING_SLOTS];
+			if (slot) {
+				String_entry const &e = _strings[slot];
+				if (e.len == len && memcmp(e.s, s, len) == 0)
+					return slot;
+				continue;
+			}
+			if (_string_count + 1 >= STRINGS)
+				return 0;
+
+			char * const copy = new (_heap) char[len];
+			memcpy(copy, s, len);
+			slot = uint16_t(++_string_count);
+			_strings[slot] = { copy, len };
+			_write_string(slot);
+			return slot;
+		}
+		return 0;
+	}
+
 	/* an event record of the policy, which fills 'len' exactly */
 	static bool _valid(char const *src, size_t len)
 	{
@@ -520,6 +572,26 @@ struct Fxt_trace::Main
 			if (!_valid(src, len))
 				continue;
 
+			_copy_event(t, src, len);
+		}
+		t.cursor = e;
+	}
+
+	/*
+	 * Copy of an event record of the policy, with the koids of the thread
+	 * and its process, and its inline names replaced by indices
+	 */
+	void _copy_event(Thread &t, char const *src, size_t len)
+	{
+		using Fxt::words;
+
+		auto word_at = [&] (size_t pos) {
+			uint64_t v = 0;
+			for (unsigned i = 0; i < 8; i++)
+				v |= uint64_t((unsigned char)src[pos + i]) << (8*i);
+			return v; };
+
+		auto verbatim = [&] {
 			Fxt::Writer w = _writer(len);
 			for (size_t i = 0; i < len; i++)
 				w.dst[i] = src[i];
@@ -527,9 +599,72 @@ struct Fxt_trace::Main
 			w.word(t.process.koid);
 			w.word(t.koid);
 			w.pos = len;
-			_commit(w);
+			_commit(w); };
+
+		uint64_t const header   = word_at(0);
+		uint64_t const name_ref = (header >> 48) & 0xffff;
+		unsigned const nargs    = (header >> 20) & 0xf;
+		if (!(name_ref & 0x8000))
+			return verbatim();
+
+		size_t const name_len = name_ref & Fxt::MAX_STRING;
+		size_t pos = 32 + 8*words(name_len);
+		if (pos > len)
+			return verbatim();
+
+		struct Arg { uint64_t header; size_t pos, words, name_words; uint64_t index; };
+		Arg args[15] { };
+
+		/* first the indices, whose string records precede the event */
+		for (unsigned i = 0; i < nargs; i++) {
+			if (pos + 8 > len)
+				return verbatim();
+			uint64_t const h = word_at(pos);
+			size_t   const n = (h >> 4) & 0xfff;
+			uint64_t const ref = (h >> 16) & 0xffff;
+			size_t   const name_words = (ref & 0x8000) ? words(ref & Fxt::MAX_STRING) : 0;
+			if (!n || pos + 8*n > len || 1 + name_words > n)
+				return verbatim();
+			args[i] = { h, pos, n, name_words, 0 };
+			pos += 8*n;
 		}
-		t.cursor = e;
+		size_t const rest = len - pos;   /* e.g. the counter id */
+
+		uint64_t const name_index = _string(src + 32, name_len);
+		size_t new_len = 32 + (name_index ? 0 : 8*words(name_len)) + rest;
+		for (unsigned i = 0; i < nargs; i++) {
+			Arg &a = args[i];
+			if (a.name_words)
+				a.index = _string(src + a.pos + 8, ((a.header >> 16) & Fxt::MAX_STRING));
+			new_len += 8*(a.index ? a.words - a.name_words : a.words);
+		}
+
+		Fxt::Writer w = _writer(new_len);
+		auto copy = [&] (size_t from, size_t n) {
+			for (size_t i = 0; i < n; i++) w.dst[w.pos++] = src[from + i]; };
+
+		uint64_t const keep = ~((0xfffULL << 4) | (0xffffULL << 48));
+		w.word((header & keep) | uint64_t(new_len / 8) << 4
+		       | Fxt::string_ref(name_index, name_len) << 48);
+		w.word(word_at(8));
+		w.word(t.process.koid);
+		w.word(t.koid);
+		if (!name_index)
+			copy(32, 8*words(name_len));
+
+		for (unsigned i = 0; i < nargs; i++) {
+			Arg const &a = args[i];
+			if (!a.index) {
+				copy(a.pos, 8*a.words);
+				continue;
+			}
+			uint64_t const arg_keep = ~((0xfffULL << 4) | (0xffffULL << 16));
+			w.word((a.header & arg_keep) | uint64_t(a.words - a.name_words) << 4
+			       | a.index << 16);
+			copy(a.pos + 8 + 8*a.name_words, 8*(a.words - 1 - a.name_words));
+		}
+		copy(pos, rest);
+		_commit(w);
 	}
 
 	void _copy_events()
@@ -542,14 +677,17 @@ struct Fxt_trace::Main
 	void _counter(uint64_t koid, uint64_t tid, char const *name, char const *arg,
 	              double value, uint64_t id, uint64_t time)
 	{
-		size_t const len = Fxt::length(name, 64);
+		size_t   const len        = Fxt::length(name, 64);
+		uint64_t const name_index = _string(name, len);
+		uint64_t const arg_index  = _string(arg, Fxt::length(arg, 32));
 
 		uint64_t bits = 0;
 		memcpy(&bits, &value, sizeof(bits));
 
-		Fxt::Writer::Arg const a { arg, Fxt::ARG_DOUBLE, bits };
-		Fxt::Writer w = _writer(Fxt::Writer::event_size(len, &a, true));
-		w.event(Fxt::EVENT_COUNTER, time, koid, tid, name, len, &a, id);
+		size_t const inline_len = name_index ? 0 : len;
+		Fxt::Writer::Arg const a { arg, Fxt::ARG_DOUBLE, bits, arg_index };
+		Fxt::Writer w = _writer(Fxt::Writer::event_size(inline_len, &a, true));
+		w.event(Fxt::EVENT_COUNTER, time, koid, tid, name, inline_len, &a, id, name_index);
 		_commit(w);
 	}
 
@@ -777,10 +915,18 @@ struct Fxt_trace::Main
 		}
 	}
 
+	/* indices of the names of the idle weights */
+	Fxt::Writer::Weight_names _weight_names { 0, 0 };
+
 	void _copy_sched()
 	{
 		if (!_sched)
 			return;
+
+		if (!_weight_names.outgoing)
+			_weight_names = { _string("outgoing_weight", 15),
+			                  _string("incoming_weight", 15) };
+		bool const indexed = _weight_names.outgoing && _weight_names.incoming;
 
 		/* the records count the physical counter, the file the virtual one */
 		uint64_t const offset = Fxt::ticks() - _physical_ticks();
@@ -815,9 +961,9 @@ struct Fxt_trace::Main
 				uint64_t const out = _sched_koid(cpu, r.out_id, out_idle);
 				uint64_t const in  = _sched_koid(cpu, r.in_id,  in_idle);
 
-				Fxt::Writer w = _writer(Fxt::Writer::context_switch_size(out_idle, in_idle));
+				Fxt::Writer w = _writer(Fxt::Writer::context_switch_size(out_idle, in_idle, indexed));
 				w.context_switch(cpu, _thread_state(r.out_state), r.time + offset,
-				                 out, out_idle, in, in_idle);
+				                 out, out_idle, in, in_idle, _weight_names);
 				_commit(w);
 			}
 			tail = head;
@@ -901,6 +1047,8 @@ struct Fxt_trace::Main
 		_retired.for_each([&] (Retired const &r) {
 			_kernel_object(r.koid, r.name.string(), true, r.process_koid); });
 		_name_unknown();
+		for (unsigned i = 1; i <= _string_count; i++)
+			_write_string(i);
 		_flush();
 		_dumping = false;
 
