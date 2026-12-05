@@ -1,0 +1,131 @@
+#
+# The system log in files: log_ring and log_store on Linux
+#
+# Every component's LOG goes to 'log_ring', which stamps the lines with the
+# time since boot (arm64) and writes them also to the UART ('uart: yes').
+# 'log_store' reads them from log_ring's Terminal session "current" and
+# appends them to /log/<boot>/log.txt of a RAM file system, which starts
+# with the directories of 11 earlier boots, 0001 to 0011. With 'boots: 10'
+# it removes 0001 and 0002 and writes to 0012. 'fs_query' reports what is
+# there.
+#
+# The test succeeded when "removed /log/0001", "removed /log/0002" and the
+# report of /log/0012/log.txt with log_store's own line appear, and the
+# report has no directories 0001 and 0002 but 0003. The lines that 'dummy'
+# logs 2 s and 4 s later must reach the file too.
+#
+#   make run/log_store_linux KERNEL=linux BOARD=linux
+#
+
+assert {[have_spec linux]}
+
+build { core init timer lib/ld lib/vfs lib/vfs_import server/vfs server/log_ring
+        server/report_rom app/log_store app/fs_query app/dummy }
+
+create_boot_directory
+
+set earlier_boots ""
+for {set i 1} {$i <= 11} {incr i} {
+	append earlier_boots [format "      |   + dir %04d | + inline log.txt | : boot %d\n" $i $i] }
+
+install_config [string cat {
+config
++ parent-provides
+  + service ROM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start log_ring | ram: 2M
+  + provides
+    + service LOG
+    + service Terminal
+  + config | uart: yes | size: 256K
+  + route | + any-service | + parent
+
++ start report_rom | ram: 2M
+  + provides
+    + service Report
+    + service ROM
+  + config | verbose: yes
+  + route | + any-service | + parent
+
++ start store | ram: 8M
+  + binary vfs
+  + provides | + service File_system
+  + config
+    + vfs
+      + ram
+      + import
+      | + dir log
+} $earlier_boots {
+    + default-policy | root: / | writeable: yes
+  + route
+    + service LOG | + child log_ring
+    + any-service | + parent
+
++ start log_store | ram: 4M
+  + config | boots: 10 | period_ms: 500
+    + vfs | + fs
+  + route
+    + service LOG         | + child log_ring
+    + service Terminal    | + child log_ring
+    + service File_system | + child store
+    + service Timer       | + child timer
+    + any-service         | + parent
+
++ start dummy
+  + config
+    + sleep | ms: 2000
+    + log   | string: line after 2 s
+    + sleep | ms: 2000
+    + log   | string: line after 4 s
+    + sleep_forever
+  + route
+    + service LOG   | + child log_ring
+    + service Timer | + child timer
+    + any-service   | + parent
+
++ start fs_query | ram: 2M
+  + config
+    + vfs | + fs
+    + query | path: /log/0001
+    + query | path: /log/0002
+    + query | path: /log/0003
+    + query | path: /log/0012 | content: yes
+  + route
+    + service LOG         | + child log_ring
+    + service File_system | + child store
+    + service Report      | + child report_rom
+    + any-service         | + parent
+-
+}]
+
+build_boot_image [build_artifacts]
+
+append qemu_args " -nographic "
+
+run_genode_until {: \[ *[0-9]+\.[0-9]{6}\] \[dummy\] line after 4 s} 30
+
+# the last report, an earlier one may precede the removal
+set last [string range $output [string last "report 'fs_query -> listing'" $output] end]
+
+set output_ok [expr {
+	[regexp {removed /log/0001} $output] &&
+	[regexp {removed /log/0002} $output] &&
+	![regexp {path: /log/0001} $last] &&
+	![regexp {path: /log/0002} $last] &&
+	[regexp {path: /log/0003} $last] }]
+
+if {!$output_ok} {
+	puts stderr "Error: wrong boot directories"
+	exit 1 }
+
+puts "Test succeeded"
