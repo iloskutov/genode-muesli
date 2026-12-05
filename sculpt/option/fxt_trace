@@ -8,13 +8,15 @@ option
   . costs its trace buffer (64K) and caps of the TRACE session. The
   . context switches of all CPUs come from core's ROM sched_trace. As
   . flight recorder (lf trace on --flight) it keeps the last 32 MiB in
-  . RAM until 'lf trace dump'
-  + config | sched: yes
+  . RAM until 'lf trace dump'. RAM and caps of each component come from
+  . the runtime's state report
+  + config | sched: yes | memory: yes
     + vfs | + fs
   + connect
     + trace           | + parent | label: global
     + fs              | + child store.fs
     + rom vfs.lib.so  | + parent | label: vfs.lib.so
     + rom sched_trace | + parent | label: sched_trace
+    + rom state       | + parent | label: state
     + rom             | + parent
 -
