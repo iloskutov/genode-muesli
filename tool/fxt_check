@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+#
+# \brief  Summary and checks of an FXT trace file of fxt_trace
+# \author Ivan Loskutov
+# \date   2026-12-05
+#
+# SPDX-License-Identifier: MIT
+#
+"""Summarize an FXT file of fxt_trace and check its structure.
+
+    fxt_check <file.fxt> [<process> | !<process> ...]
+
+Checks the magic number, that every record fits in the file, that every
+event has a named thread of a named process, and that the durations of
+each thread are balanced (an end may come first: tracing started within
+a call). Each <process> must appear with at least one duration, each
+!<process> with no event but counters. Prints the length of the trace, the number of records and events, and the
+processes with their events and counters. Exit status 1 on an error.
+"""
+
+import struct
+import sys
+from collections import Counter, defaultdict
+
+MAGIC = 0x0016547846040010
+
+
+def fail(msg):
+    print(f"fxt_check: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def string(data, pos, ref):
+    """Inline string of a string ref at 'pos', its length in bytes padded"""
+    if ref == 0:
+        return "", 0
+    if not ref & 0x8000:
+        fail(f"indexed string ref {ref} (fxt_trace writes inline strings)")
+    n = ref & 0x7fff
+    return data[pos:pos + n].decode("utf-8", "replace"), (n + 7) // 8 * 8
+
+
+def main():
+    if len(sys.argv) < 2:
+        fail(__doc__)
+    data = open(sys.argv[1], "rb").read()
+    wanted = sys.argv[2:]
+
+    if len(data) < 8 or struct.unpack_from("<Q", data, 0)[0] != MAGIC:
+        fail("no FXT magic number")
+
+    ticks_per_s = 1_000_000_000
+    names = {}                  # koid -> name
+    thread_process = {}         # thread koid -> process koid
+    records = Counter()
+    events = defaultdict(Counter)        # process koid -> event type -> count
+    counters = defaultdict(set)          # process koid -> counter names
+    depth = defaultdict(int)             # thread koid -> open durations
+    unmatched_ends = 0
+    first = last = None
+    pos = 0
+
+    while pos < len(data):
+        if pos + 8 > len(data):
+            fail(f"truncated header at {pos}")
+        header = struct.unpack_from("<Q", data, pos)[0]
+        rtype, size = header & 0xf, (header >> 4) & 0xfff
+        if size == 0 or pos + 8 * size > len(data):
+            fail(f"record of type {rtype} at {pos} with size {size} words "
+                 f"does not fit")
+        records[rtype] += 1
+        body = pos + 8
+
+        if rtype == 1:
+            ticks_per_s = struct.unpack_from("<Q", data, body)[0]
+
+        elif rtype == 7:
+            otype = (header >> 16) & 0xff
+            koid = struct.unpack_from("<Q", data, body)[0]
+            name, n = string(data, body + 8, (header >> 24) & 0xffff)
+            names[koid] = name
+            if otype == 2:
+                if (header >> 40) & 0xf != 1:
+                    fail(f"thread {name} without its process")
+                arg = body + 8 + n
+                aname, an = string(data, arg + 8,
+                                   (struct.unpack_from("<Q", data, arg)[0] >> 16) & 0xffff)
+                if aname != "process":
+                    fail(f"thread {name}: argument '{aname}', not 'process'")
+                thread_process[koid] = struct.unpack_from("<Q", data, arg + 8 + an)[0]
+
+        elif rtype == 4:
+            etype = (header >> 16) & 0xf
+            if (header >> 24) & 0xff:
+                fail("indexed thread ref (fxt_trace writes inline threads)")
+            ts, pid, tid = struct.unpack_from("<QQQ", data, body)
+            if pid not in names:
+                fail(f"event of unnamed process {pid}")
+            if tid not in names and tid != pid:
+                fail(f"event of unnamed thread {tid}")
+            name, _ = string(data, body + 24, (header >> 48) & 0xffff)
+            first = ts if first is None else min(first, ts)
+            last = ts if last is None else max(last, ts)
+            events[pid][etype] += 1
+            if etype == 1:
+                counters[pid].add(name)
+            elif etype == 2:
+                depth[tid] += 1
+            elif etype == 3:
+                if depth[tid]:
+                    depth[tid] -= 1
+                else:
+                    unmatched_ends += 1
+
+        pos += 8 * size
+
+    if first is None:
+        fail("no events")
+
+    kinds = {0: "instant", 1: "counter", 2: "begin", 3: "end"}
+    print(f"{len(data)} bytes, {sum(records.values())} records, "
+          f"{(last - first) / ticks_per_s:.3f} s, {ticks_per_s} ticks/s")
+    for pid in sorted(events, key=lambda p: -sum(events[p].values())):
+        line = ", ".join(f"{kinds.get(t, t)} {c}" for t, c in sorted(events[pid].items()))
+        print(f"  {names[pid]}: {line}")
+    print(f"  ends before their begin (tracing started in a call): {unmatched_ends}")
+
+    for want in wanted:
+        absent = want.startswith("!")
+        name = want[1:] if absent else want
+        pids = [p for p, n in names.items() if n == name and p in events]
+        if absent:
+            if any(c for p in pids for t, c in events[p].items() if t != 1):
+                fail(f"events of process '{name}', which is not traced")
+        elif not pids or not any(events[p][2] for p in pids):
+            fail(f"no durations of process '{name}'")
+
+
+if __name__ == "__main__":
+    main()

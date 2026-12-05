@@ -1,0 +1,608 @@
+/*
+ * \brief  Record a trace of the system as an FXT file, for Perfetto
+ * \author Ivan Loskutov
+ * \date   2026-12-05
+ *
+ * Traces the threads of the 'processes' (all if empty; not core's, the
+ * kernel's and its own) with the trace policy 'fxt', which
+ * writes FXT events (RPCs, signals, checkpoints) into each thread's trace
+ * buffer. Events that a thread wrote over before they were copied appear
+ * as an instant event "lost events" on that thread.
+ * Every 'period_ms' it copies the events of all buffers into the file
+ * /trace/<n>.fxt, and samples the execution time of every thread, also of
+ * core's and the kernel's, as counters: the load of each CPU, of each
+ * component, and (with 'threads: yes') of each thread of the 'processes',
+ * in percent of one CPU. With the ROM "cpufreq" of gs201_platform, also the frequency and
+ * the temperature of each cluster. Processes are the session labels,
+ * threads their threads.
+ *
+ *   config | period_ms: 100 | buffer: 64K | trace_ram: 32M | arg_buffer: 128K
+ *          | processes: | max_size: 256M | keep: 5 | threads: yes
+ *          | events: yes | cpufreq: no
+ *     + vfs | + fs
+ *
+ * 'processes' is a comma-separated list of components, each by its name
+ * or with its parents, e.g. "ladybird, store.fs, faenschterli -> keyboard".
+ * An entry selects the components whose session label contains its
+ * elements in a row, and their children.
+ *
+ * The file is complete when it reaches 'max_size' (the phone writes about
+ * 1.2 MB/s, 256M last 3.5 minutes), then tracing stops;
+ * <n> is one more than the highest number in /trace, and only the 'keep'
+ * newest files remain. Open it in Perfetto (ui.perfetto.dev).
+ *
+ * A thread's buffer has two halves: when a thread fills one half within a
+ * period while the other is not yet read, it overwrites its events. With
+ * 64K and 100 ms, that is beyond 320 KB/s, where busy threads of the
+ * phone write up to 80 KB/s. The trace RAM holds a buffer for each traced
+ * thread (32M: about 490 threads).
+ *
+ * The TRACE session needs global reach (an empty label at the top init).
+ */
+
+/*
+ * SPDX-License-Identifier: MIT
+ */
+
+#include <base/attached_dataspace.h>
+#include <base/attached_rom_dataspace.h>
+#include <base/component.h>
+#include <base/heap.h>
+#include <dataspace/client.h>
+#include <fxt/record.h>
+#include <os/vfs.h>
+#include <rom_session/connection.h>
+#include <timer_session/connection.h>
+#include <trace_session/connection.h>
+#include <util/list.h>
+
+namespace Fxt_trace {
+	using namespace Genode;
+	struct Main;
+}
+
+
+struct Fxt_trace::Main
+{
+	Env &_env;
+
+	Heap _heap { _env.ram(), _env.rm() };
+
+	Attached_rom_dataspace _config { _env, "config" };
+
+	Node const _node = _config.node();
+
+	using Label = String<Session_label::capacity()>;
+
+	unsigned const _period_ms  = max(_node.attribute_value("period_ms", 100u), 10u);
+	size_t   const _buffer     = _node.attribute_value("buffer",     Number_of_bytes(64*1024));
+	size_t   const _trace_ram  = _node.attribute_value("trace_ram",  Number_of_bytes(32*1024*1024));
+	size_t   const _arg_buffer = _node.attribute_value("arg_buffer", Number_of_bytes(128*1024));
+	size_t   const _max_size   = _node.attribute_value("max_size",   Number_of_bytes(256*1024*1024));
+	unsigned const _keep       = max(_node.attribute_value("keep", 5u), 1u);
+	bool     const _threads    = _node.attribute_value("threads", true);
+	bool     const _events     = _node.attribute_value("events",  true);
+	using Processes = String<512>;
+	Processes const _selection = _node.attribute_value("processes", Processes());
+
+	/*
+	 * Call 'fn(start, len)' for each element of 's', separated by 'sep',
+	 * without the spaces around it
+	 */
+	static void _for_each_element(char const *s, char const *sep, auto const &fn)
+	{
+		size_t const sep_len = strlen(sep);
+		while (*s) {
+			char const *end = s;
+			while (*end && strcmp(end, sep, sep_len) != 0) end++;
+
+			char const *b = s, *e = end;
+			while (b < e && *b == ' ') b++;
+			while (e > b && e[-1] == ' ') e--;
+			if (e > b) fn(b, size_t(e - b));
+
+			s = *end ? end + sep_len : end;
+		}
+	}
+
+	/* whether the label contains the elements of 'entry' in a row */
+	static bool _contains(Label const &label, char const *entry, size_t len)
+	{
+		enum { MAX = 16 };
+		struct Span { char const *s; size_t n; };
+		Span l[MAX], e[MAX];
+		unsigned nl = 0, ne = 0;
+
+		_for_each_element(label.string(), " -> ", [&] (char const *s, size_t n) {
+			if (nl < MAX) l[nl++] = { s, n }; });
+
+		String<128> const entry_str(Cstring(entry, len));
+		_for_each_element(entry_str.string(), "->", [&] (char const *s, size_t n) {
+			if (ne < MAX) e[ne++] = { s, n }; });
+
+		for (unsigned i = 0; ne && i + ne <= nl; i++) {
+			bool match = true;
+			for (unsigned j = 0; j < ne && match; j++)
+				match = (l[i + j].n == e[j].n && !strcmp(l[i + j].s, e[j].s, e[j].n));
+			if (match)
+				return true;
+		}
+		return false;
+	}
+
+	bool _selected(Label const &label) const
+	{
+		/* its own threads would trace their own writing of the trace */
+		if (Session_label(label).last_element() == "fxt_trace")
+			return false;
+
+		bool all = true, found = false;
+		_for_each_element(_selection.string(), ",", [&] (char const *s, size_t n) {
+			all = false;
+			if (_contains(label, s, n))
+				found = true; });
+		return all || found;
+	}
+
+	Root_directory _root = _node.with_sub_node("vfs",
+		[&] (Node const &vfs) -> Root_directory { return { _env, _heap, vfs }; },
+		[&] ()                -> Root_directory { return { _env, _heap }; });
+
+	Vfs::Timestamp const _ts { 0 };
+
+	using Path = Directory::Path;
+
+	/*
+	 * The file: /trace/<n>.fxt
+	 */
+	static Path _file_path(unsigned n) { return Path("/trace/", n, ".fxt"); }
+
+	Path const _file = [&] {
+		_root.create_sub_directory("/trace", _ts);
+
+		enum { MAX_FILES = 64 };
+		unsigned numbers[MAX_FILES] { }, count = 0;
+		Directory { _root, "/trace" }.for_each_entry([&] (Directory::Entry const &e) {
+			unsigned n = 0;
+			size_t const len = ascii_to(e.name().string(), n);
+			if (len && count < MAX_FILES
+			 && e.name() == String<32>(n, ".fxt"))
+				numbers[count++] = n;
+		});
+		for (unsigned i = 1; i < count; i++)
+			for (unsigned j = i; j > 0 && numbers[j - 1] > numbers[j]; j--) {
+				unsigned const t = numbers[j]; numbers[j] = numbers[j - 1]; numbers[j - 1] = t; }
+
+		unsigned first = 0;
+		for (; count - first >= _keep; first++) {
+			_root.unlink(_file_path(numbers[first]));
+			log("removed ", _file_path(numbers[first]));
+		}
+		return _file_path(count ? numbers[count - 1] + 1 : 1); } ();
+
+	/*
+	 * Output, written to the file every period
+	 */
+	enum { OUT_SIZE = 512*1024 };
+	char   _out[OUT_SIZE];
+	size_t _out_len = 0;
+	size_t _written = 0;
+	bool   _done    = false;
+
+	void _flush()
+	{
+		if (!_out_len)
+			return;
+		try {
+			Append_file file { _root, _file, _ts };
+			if (file.append(_out, _out_len) != Append_file::Append_result::OK)
+				warning("write to ", _file, " failed");
+		}
+		catch (...) { warning("cannot open ", _file); }
+		_written += _out_len;
+		_out_len = 0;
+	}
+
+	/* writer for a record of up to 'size' bytes */
+	Fxt::Writer _writer(size_t size)
+	{
+		if (_out_len + size > OUT_SIZE)
+			_flush();
+		return { _out + _out_len };
+	}
+
+	void _commit(Fxt::Writer const &w) { _out_len += w.pos; }
+
+	/*
+	 * Processes (session labels) and threads (trace subjects)
+	 */
+	enum : uint64_t { CPUS_KOID = 1, THREAD_KOID_BASE = 0x100000 };
+
+	struct Process : List<Process>::Element
+	{
+		Label    const label;
+		uint64_t const koid;
+		bool     const selected;   /* by 'processes' */
+		uint64_t       used = 0;
+
+		Process(Label const &label, uint64_t koid, bool selected)
+		: label(label), koid(koid), selected(selected) { }
+	};
+
+	List<Process> _processes { };
+	uint64_t      _next_process_koid = CPUS_KOID + 1;
+
+	struct Thread : List<Thread>::Element
+	{
+		Trace::Subject_id  const id;
+		Process                 &process;
+		Trace::Thread_name const name;
+		uint64_t           const koid = THREAD_KOID_BASE + id.id;
+
+		Constructible<Attached_dataspace> ds { };
+
+		Trace::Buffer *buffer = nullptr;
+
+		Trace::Buffer::Entry cursor = Trace::Buffer::Entry::invalid();
+
+		unsigned long long lost = 0;   /* lost entries counted so far */
+
+		uint64_t total = 0, used = 0;
+		unsigned cpu   = 0;
+		bool     fresh = true, seen = true, dead = false;
+
+		bool idle() const { return process.label == "kernel" && name == "idle"; }
+
+		Thread(Thread const &) = delete;
+		Thread &operator = (Thread const &) = delete;
+
+		Thread(Trace::Subject_id id, Process &process, Trace::Thread_name const &name)
+		: id(id), process(process), name(name) { }
+	};
+
+	List<Thread> _threads_list { };
+
+	void _kernel_object(uint64_t koid, char const *name, bool thread, uint64_t process)
+	{
+		size_t const len = Fxt::length(name, 200);
+		Fxt::Writer w = _writer(Fxt::Writer::kernel_object_size(len, thread));
+		w.kernel_object(koid, name, len, thread, process);
+		_commit(w);
+	}
+
+	Process &_process(Label const &label)
+	{
+		for (Process *p = _processes.first(); p; p = p->next())
+			if (p->label == label)
+				return *p;
+
+		Process &p = *new (_heap) Process(label, _next_process_koid++, _selected(label));
+		_processes.insert(&p);
+		_kernel_object(p.koid, label.string(), false, 0);
+		return p;
+	}
+
+	Thread *_lookup(Trace::Subject_id id)
+	{
+		for (Thread *t = _threads_list.first(); t; t = t->next())
+			if (t->id == id)
+				return t;
+		return nullptr;
+	}
+
+	/*
+	 * Trace session and policy
+	 */
+	Trace::Connection _trace { _env, _trace_ram, _arg_buffer };
+
+	Rom_connection                 _policy_rom  { _env, "fxt" };
+	Rom_dataspace_capability const _policy_ds   { _policy_rom.dataspace() };
+	size_t                   const _policy_size { Dataspace_client(_policy_ds).size() };
+
+	Trace::Connection::Alloc_policy_result const _policy_id {
+		_trace.alloc_policy({ _policy_size }) };
+
+	bool _traceable(Process const &p) const {
+		return _events && p.selected && p.label != "core" && p.label != "kernel"; }
+
+	bool _out_of_quota = false;
+
+	void _start_tracing(Thread &t)
+	{
+		_policy_id.with_result([&] (Trace::Policy_id policy) {
+			if (_trace.trace(t.id, policy, Trace::Buffer_size { _buffer }).failed()) {
+				if (!_out_of_quota)
+					warning("trace RAM exhausted, not all threads are traced");
+				_out_of_quota = true;
+				return;
+			}
+			t.ds.construct(_env.rm(), _trace.buffer(t.id));
+			t.buffer = t.ds->local_addr<Trace::Buffer>();
+		}, [&] (auto) { });
+	}
+
+	bool _truncated = false;
+
+	void _sample_subjects()
+	{
+		for (Thread *t = _threads_list.first(); t; t = t->next())
+			t->seen = false;
+
+		auto const n = _trace.for_each_subject_info([&] (Trace::Subject_id id,
+		                                                  Trace::Subject_info const &info) {
+			Thread *t = _lookup(id);
+			if (!t) {
+				if (info.state() == Trace::Subject_info::DEAD)
+					return;
+				Label const label = info.session_label();
+				Process &p = _process(label);
+				t = new (_heap) Thread(id, p, info.thread_name());
+				_threads_list.insert(t);
+				_kernel_object(t->koid, t->name.string(), true, p.koid);
+				if (_traceable(p))
+					_start_tracing(*t);
+			}
+
+			Trace::Execution_time const et = info.execution_time();
+			uint64_t const total = et.thread_context ? et.thread_context
+			                                         : et.scheduling_context;
+			t->used  = (t->fresh || total < t->total) ? 0 : total - t->total;
+			t->total = total;
+			t->fresh = false;
+			t->cpu   = unsigned(info.affinity().xpos());
+			t->dead  = info.state() == Trace::Subject_info::DEAD;
+			t->seen  = true;
+		});
+
+		if (n.count == n.limit && !_truncated) {
+			warning("more subjects than the arg_buffer holds, some are missing");
+			_truncated = true;
+		}
+	}
+
+	/* events lost in this period, for the log */
+	unsigned long long _lost = 0;
+	unsigned           _lost_threads = 0;
+
+	void _lost_event(Thread &t, unsigned long long count)
+	{
+		static char const name[] = "lost events";
+		Fxt::Writer::Arg const a { "count", Fxt::ARG_UINT64, count };
+		Fxt::Writer w = _writer(Fxt::Writer::event_size(sizeof(name) - 1, &a, false));
+		w.event(Fxt::EVENT_INSTANT, Fxt::ticks(), t.process.koid, t.koid,
+		        name, sizeof(name) - 1, &a);
+		_commit(w);
+		_lost += count;
+		_lost_threads++;
+	}
+
+	/* an event record of the policy, which fills 'len' exactly */
+	static bool _valid(char const *src, size_t len)
+	{
+		uint64_t header = 0;
+		for (unsigned i = 0; i < 8; i++)
+			header |= uint64_t((unsigned char)src[i]) << (8*i);
+		return len >= 32 && len % 8 == 0 && (header & 0xf) == Fxt::RECORD_EVENT
+		    && ((header >> 4) & 0xfff) * 8 == len;
+	}
+
+	void _copy_events(Thread &t)
+	{
+		Trace::Buffer &b = *t.buffer;
+		if (!b.initialized())
+			return;
+
+		if (b.lost_entries() != t.lost) {
+			_lost_event(t, b.lost_entries() - t.lost);
+			t.lost = b.lost_entries();
+		}
+
+		/* as Trace_buffer::for_each_new_entry of the os repository */
+		Trace::Buffer::Entry e = t.cursor;
+		for (; !e.head(); e = b.next(e)) {
+			if (e.last())
+				e = b.first();
+			if (e.empty())
+				continue;
+
+			size_t const len = e.length();
+			char const * const src = e.data();
+			if (!_valid(src, len))
+				continue;
+
+			Fxt::Writer w = _writer(len);
+			for (size_t i = 0; i < len; i++)
+				w.dst[i] = src[i];
+			w.pos = Fxt::EVENT_PID_OFFSET;
+			w.word(t.process.koid);
+			w.word(t.koid);
+			w.pos = len;
+			_commit(w);
+		}
+		t.cursor = e;
+	}
+
+	void _copy_events()
+	{
+		for (Thread *t = _threads_list.first(); t; t = t->next())
+			if (t->buffer)
+				_copy_events(*t);
+	}
+
+	void _counter(uint64_t koid, uint64_t tid, char const *name, char const *arg,
+	              double value, uint64_t id, uint64_t time)
+	{
+		size_t const len = Fxt::length(name, 64);
+
+		uint64_t bits = 0;
+		memcpy(&bits, &value, sizeof(bits));
+
+		Fxt::Writer::Arg const a { arg, Fxt::ARG_DOUBLE, bits };
+		Fxt::Writer w = _writer(Fxt::Writer::event_size(len, &a, true));
+		w.event(Fxt::EVENT_COUNTER, time, koid, tid, name, len, &a, id);
+		_commit(w);
+	}
+
+	enum { MAX_CPUS = 16 };
+
+	void _write_counters()
+	{
+		uint64_t const now = Fxt::ticks();
+
+		uint64_t cpu_total[MAX_CPUS] { }, cpu_idle[MAX_CPUS] { };
+		uint64_t total = 0;
+		unsigned cpus  = 0;
+
+		for (Process *p = _processes.first(); p; p = p->next())
+			p->used = 0;
+
+		for (Thread *t = _threads_list.first(); t; t = t->next()) {
+			if (!t->seen || t->cpu >= MAX_CPUS)
+				continue;
+			cpu_total[t->cpu] += t->used;
+			total             += t->used;
+			if (t->idle()) {
+				cpu_idle[t->cpu] += t->used;
+				cpus = max(cpus, t->cpu + 1);
+			} else
+				t->process.used += t->used;
+		}
+
+		if (!total || !cpus)
+			return;
+
+		/* time of one CPU in the period, in the unit of the execution times */
+		double const one_cpu = double(total) / cpus;
+
+		for (unsigned cpu = 0; cpu < cpus; cpu++) {
+			if (!cpu_total[cpu]) continue;
+			String<8> const name("cpu", cpu);
+			_counter(CPUS_KOID, CPUS_KOID, name.string(), "load",
+			         100.0*double(cpu_total[cpu] - cpu_idle[cpu])/double(cpu_total[cpu]), 0, now);
+		}
+
+		for (Process *p = _processes.first(); p; p = p->next())
+			if (p->label != "kernel")
+				_counter(p->koid, p->koid, "cpu", "load", 100.0*double(p->used)/one_cpu, 0, now);
+
+		if (_threads)
+			for (Thread *t = _threads_list.first(); t; t = t->next())
+				if (t->seen && !t->idle() && t->process.selected)
+					_counter(t->process.koid, t->koid, t->name.string(), "load",
+					         100.0*double(t->used)/one_cpu, t->koid, now);
+	}
+
+	/*
+	 * Frequency and temperature of the clusters (gs201_platform)
+	 */
+	Constructible<Attached_rom_dataspace> _cpufreq { };
+
+	void _write_cpufreq()
+	{
+		if (!_cpufreq.constructed())
+			return;
+
+		_cpufreq->update();
+		uint64_t const now = Fxt::ticks();
+
+		_cpufreq->node().for_each_sub_node("cluster", [&] (Node const &c) {
+			unsigned const id = c.attribute_value("id", 0u);
+			String<16> const name("cluster", id);
+			_counter(CPUS_KOID, CPUS_KOID, name.string(), "mhz",
+			         c.attribute_value("khz", 0u) / 1000.0, 0, now);
+			if (c.has_attribute("temp_c"))
+				_counter(CPUS_KOID, CPUS_KOID, name.string(), "temp_c",
+				         c.attribute_value("temp_c", 0.0), 0, now);
+		});
+	}
+
+	void _remove_vanished()
+	{
+		Thread *next = nullptr;
+		for (Thread *t = _threads_list.first(); t; t = next) {
+			next = t->next();
+			if (t->seen && !t->dead)
+				continue;
+			if (t->buffer) {
+				t->buffer = nullptr;
+				t->ds.destruct();
+			}
+			if (t->seen)
+				_trace.free(t->id);
+			_threads_list.remove(t);
+			destroy(_heap, t);
+		}
+	}
+
+	void _stop()
+	{
+		for (Thread *t = _threads_list.first(); t; t = t->next())
+			if (t->buffer) {
+				_trace.pause(t->id);
+				t->buffer = nullptr;
+				t->ds.destruct();
+				_trace.free(t->id);
+			}
+		_done = true;
+		log("trace complete: ", _file, " (", _written / 1024, " KiB)");
+	}
+
+	Timer::Connection _timer { _env };
+
+	unsigned _periods_since_lost_log = 0;
+
+	void _handle_period()
+	{
+		if (_done)
+			return;
+
+		_sample_subjects();
+		_copy_events();
+		_write_counters();
+		_write_cpufreq();
+		_remove_vanished();
+		_flush();
+
+		/* the losses, at most every 10 s */
+		if (_lost && (_periods_since_lost_log += 1)*_period_ms >= 10000) {
+			warning("lost ", _lost, " events of ", _lost_threads, " threads (in the "
+			        "trace as \"lost events\"), a larger 'buffer' or shorter "
+			        "'period_ms' helps");
+			_lost = 0; _lost_threads = 0; _periods_since_lost_log = 0;
+		}
+
+		if (_written >= _max_size) {
+			_timer.trigger_periodic(0);
+			_stop();
+		}
+	}
+
+	Signal_handler<Main> _period_handler { _env.ep(), *this, &Main::_handle_period };
+
+	Main(Env &env) : _env(env)
+	{
+		_policy_id.with_result([&] (Trace::Policy_id id) {
+			Dataspace_capability const dst = _trace.policy(id);
+			Attached_dataspace d { _env.rm(), dst }, s { _env.rm(), _policy_ds };
+			memcpy(d.local_addr<void>(), s.local_addr<void>(), _policy_size);
+		}, [&] (auto) { error("no policy buffer"); });
+
+		if (_node.attribute_value("cpufreq", false))
+			_cpufreq.construct(_env, "cpufreq");
+
+		Fxt::Writer w = _writer(24);
+		w.magic();
+		w.init(Fxt::ticks_per_second());
+		_commit(w);
+		_kernel_object(CPUS_KOID, "CPUs", false, 0);
+
+		log("trace of ", _selection.length() > 1 ? _selection.string() : "all processes",
+		    " in ", _file, ", every ", _period_ms, " ms");
+
+		_timer.sigh(_period_handler);
+		_timer.trigger_periodic(1000*_period_ms);
+	}
+};
+
+
+void Component::construct(Genode::Env &env) { static Fxt_trace::Main main(env); }

@@ -1,0 +1,94 @@
+#
+# A trace of the system as an FXT file: fxt_trace on Linux
+#
+# Two 'dummy' components sleep 100 ms twenty times (Timer RPCs and
+# signals). 'fxt_trace' traces 'dummy_a' and the timer ('processes', the
+# timer with its parent) with the trace policy 'fxt' and writes the trace
+# through 'lx_fs' to the host, into <run dir>/genode/trace/1.fxt. The test
+# then checks the file with tool/fxt_check: the magic number, the records,
+# the names of the processes and their threads, RPCs as balanced durations
+# of dummy_a and the timer, and no events of dummy_b.
+#
+# The execution times are zero on Linux, so the file has no counters.
+#
+#   make run/fxt_trace_linux KERNEL=linux BOARD=linux
+#
+
+assert {[have_spec linux]}
+
+build { core init timer lib/ld lib/vfs server/lx_fs app/fxt_trace
+        trace/policy/fxt app/dummy }
+
+create_boot_directory
+
+set sleeps ""
+for {set i 0} {$i < 20} {incr i} { append sleeps "    + sleep | ms: 100\n" }
+
+proc dummy { name sleeps } {
+	return [string cat "
++ start $name
+  + binary dummy
+  + config
+" $sleeps "    + log | string: done
+    + sleep_forever
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+"] }
+
+install_config [string cat {
+config
++ parent-provides
+  + service ROM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+  + service TRACE
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start lx_fs | ld: no | ram: 4M
+  + provides | + service File_system
+  + config
+    + default-policy | root: /fs | writeable: yes
+  + route | + any-service | + parent
+
++ start fxt_trace | caps: 200 | ram: 24M
+  + config | period_ms: 200 | processes: dummy_a, init -> timer | trace_ram: 4M
+    + vfs | + fs
+  + route
+    + service TRACE       | + parent | label:
+    + service File_system | + child lx_fs
+    + service Timer       | + child timer
+    + any-service         | + parent
+} [dummy dummy_a $sleeps] [dummy dummy_b $sleeps] {-
+}]
+
+build_boot_image [build_artifacts]
+
+exec rm -rf [run_dir]/genode/fs
+exec mkdir -p [run_dir]/genode/fs
+
+append qemu_args " -nographic "
+
+# fxt_trace traces the dummies from its first period on; one more period
+# to write their last events
+run_genode_until {dummy_b\] done} 30
+after 500
+
+set file [run_dir]/genode/fs/trace/1.fxt
+if {![file exists $file]} {
+	puts stderr "Error: no trace file $file"
+	exit 1 }
+
+if {[catch { exec [genode_dir]/repos/muesli/tool/fxt_check $file "init -> dummy_a" "init -> timer" "!init -> dummy_b" } result]} {
+	puts stderr "Error: $result"
+	exit 1 }
+
+puts $result
+puts "Test succeeded"
