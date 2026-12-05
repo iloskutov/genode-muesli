@@ -8,14 +8,14 @@
 #
 """Summarize an FXT file of fxt_trace and check its structure.
 
-    fxt_check <file.fxt> [<process> | !<process> | %<process> ...]
+    fxt_check <file.fxt> [<process> | !<process> | %<process> | =<process> ...]
 
 Checks the magic number, that every record fits in the file, that every
 event has a named thread of a named process, and that the durations of
 each thread are balanced (an end may come first: tracing started within
 a call). Each <process> must appear with at least one duration, each
 !<process> with no event but counters, each %<process> with a thread in
-context switches. Context switches must name known threads, an idle side
+context switches, each =<process> with the counters ram and caps. Context switches must name known threads, an idle side
 carries an Int32 weight argument. Prints the length of the trace, the number of records and events, and the
 processes with their events and counters. Exit status 1 on an error.
 """
@@ -156,6 +156,11 @@ def main():
               f"to 'unknown': {sum(n for k, n in switched_in.items() if names[k] == 'unknown')}")
 
     for want in wanted:
+        if want.startswith("="):
+            pids = [p for p, n in names.items() if n == want[1:]]
+            if not any({"ram", "caps"} <= counters[p] for p in pids):
+                fail(f"no counters ram and caps of '{want[1:]}'")
+            continue
         if want.startswith("%"):
             pids = {p for p, n in names.items() if n == want[1:]}
             if not any(thread_process.get(t) in pids for t in switched_in):

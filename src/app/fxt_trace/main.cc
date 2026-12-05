@@ -16,6 +16,12 @@
  * the temperature of each cluster. Processes are the session labels,
  * threads their threads.
  *
+ * With 'memory: yes' and the ROM "state" of the runtime's init (with
+ * 'child_ram' and 'child_caps'), each component of the runtime has the
+ * counters ram (used_mib, quota_mib) and caps (used, quota), written
+ * whenever the report changes. 'runtime' is the session label of that
+ * init, the prefix of its children's labels.
+ *
  * With 'sched: yes' and the kernel's ROM "sched_trace" (base-hw), the trace
  * has the context switches of all threads of all CPUs, for Perfetto's CPU
  * tracks. A record names a thread by the key of its session label and
@@ -27,6 +33,7 @@
  *   config | period_ms: 100 | buffer: 64K | trace_ram: 32M | arg_buffer: 128K
  *          | processes: | max_size: 256M | keep: 5 | threads: yes
  *          | events: yes | cpufreq: no | sched: no
+ *          | memory: no | runtime: init -> runtime
  *          | flight: 0 | dump: 0
  *     + vfs | + fs
  *
@@ -594,6 +601,41 @@ struct Fxt_trace::Main
 	}
 
 	/*
+	 * RAM and caps of the runtime's components (state report of its init)
+	 */
+	Label const _runtime = _node.attribute_value("runtime", Label("init -> runtime"));
+
+	Constructible<Attached_rom_dataspace> _state { };
+
+	Signal_handler<Main> _state_handler { _env.ep(), *this, &Main::_handle_state };
+
+	void _handle_state()
+	{
+		_state->update();
+		uint64_t const now = Fxt::ticks();
+
+		auto write = [&] (Label const &label, Node const &node) {
+			uint64_t const koid = _process(label).koid;
+			node.with_optional_sub_node("ram", [&] (Node const &ram) {
+				auto mib = [&] (char const *attr) {
+					return double(ram.attribute_value(attr, Number_of_bytes(0)))
+					       / (1024*1024); };
+				_counter(koid, koid, "ram", "used_mib",  mib("used"),  0, now);
+				_counter(koid, koid, "ram", "quota_mib", mib("quota"), 0, now); });
+			node.with_optional_sub_node("caps", [&] (Node const &caps) {
+				_counter(koid, koid, "caps", "used",
+				         caps.attribute_value("used",  0u), 0, now);
+				_counter(koid, koid, "caps", "quota",
+				         caps.attribute_value("quota", 0u), 0, now); });
+		};
+
+		Node const &state = _state->node();
+		write(_runtime, state);
+		state.for_each_sub_node("child", [&] (Node const &child) {
+			write(Label(_runtime, " -> ", child.attribute_value("name", Label())), child); });
+	}
+
+	/*
 	 * Frequency and temperature of the clusters (gs201_platform)
 	 */
 	Constructible<Attached_rom_dataspace> _cpufreq { };
@@ -1003,6 +1045,12 @@ struct Fxt_trace::Main
 			_commit(w);
 		}
 		_kernel_object(CPUS_KOID, "CPUs", false, 0);
+
+		if (_node.attribute_value("memory", false)) {
+			_state.construct(_env, "state");
+			_state->sigh(_state_handler);
+			_handle_state();
+		}
 
 		if (_flight)
 			log("flight recorder of ", _selection.length() > 1 ? _selection.string()

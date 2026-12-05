@@ -1,0 +1,98 @@
+#
+# RAM and caps of components in the FXT file: fxt_trace on Linux
+#
+# A nested init 'runtime' runs dummy_a and reports its state with
+# 'child_ram', 'child_caps', 'init_ram' and 'init_caps' to report_rom,
+# which hands it to fxt_trace as ROM "state" ('memory: yes'). The test
+# checks with tool/fxt_check that dummy_a and the runtime have the
+# counters ram and caps.
+#
+#   make run/fxt_memory_linux KERNEL=linux BOARD=linux
+#
+
+assert {[have_spec linux]}
+
+build { core init timer lib/ld lib/vfs server/lx_fs server/report_rom
+        app/fxt_trace trace/policy/fxt app/dummy }
+
+create_boot_directory
+
+source [genode_dir]/repos/muesli/run/fxt_trace.inc
+
+# dummy_a as child of the nested init, its timer from there's parent
+proc nested_dummy { } {
+	set start [string map { "+ child timer" "+ parent" } [fxt_dummy dummy_a]]
+	return [regsub -all -line {^(.)} $start {    \1}] }
+
+install_config [string cat {
+config
++ parent-provides
+  + service ROM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+  + service TRACE
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start lx_fs | ld: no | ram: 4M
+  + provides | + service File_system
+  + config
+    + default-policy | root: /fs | writeable: yes
+  + route | + any-service | + parent
+
++ start report_rom | ram: 2M
+  + provides
+    + service Report
+    + service ROM
+  + config
+    + policy | label: fxt_trace -> state | report: runtime -> state
+  + route | + any-service | + parent
+
++ start runtime | caps: 300 | ram: 8M
+  + binary init
+  + config
+    + parent-provides
+      + service ROM
+      + service PD
+      + service RM
+      + service CPU
+      + service LOG
+      + service Timer
+    + report | child_ram: yes | child_caps: yes | init_ram: yes | init_caps: yes
+             delay_ms: 500
+    + default | caps: 100 | ram: 1M
+} [nested_dummy] {    + default-route | + any-service | + parent
+  + route
+    + service Report | + child report_rom
+    + service Timer  | + child timer
+    + any-service    | + parent
+
++ start fxt_trace | caps: 200 | ram: 24M
+  + config | period_ms: 200 | processes: dummy_a | trace_ram: 4M | memory: yes
+    + vfs | + fs
+  + route
+    + service ROM | label: state | + child report_rom
+    + service TRACE       | + parent | label:
+    + service File_system | + child lx_fs
+    + service Timer       | + child timer
+    + any-service         | + parent
+-
+}]
+
+build_boot_image [build_artifacts]
+
+exec rm -rf [run_dir]/genode/fs
+exec mkdir -p [run_dir]/genode/fs
+
+run_genode_until {dummy_a\] done} 30
+after 500
+
+fxt_check [run_dir]/genode/fs/trace/1.fxt "=init -> runtime -> dummy_a" "=init -> runtime"
+
+puts "Test succeeded"
