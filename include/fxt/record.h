@@ -1,0 +1,182 @@
+/*
+ * \brief  Records of the Fuchsia trace format (FXT)
+ * \author Ivan Loskutov
+ * \date   2026-12-05
+ *
+ * The subset of FXT that fxt_trace and the trace policy 'fxt' write, as
+ * Perfetto reads it: the magic number, the tick rate, kernel objects that
+ * name processes and threads, and events (instant, duration begin and end,
+ * counters) with inline threads, inline strings and 64-bit arguments.
+ * Free of library code (Genode's memcpy is inline), so that a trace
+ * policy can use it.
+ *
+ * Format: docs/reference/tracing/trace-format.md of Fuchsia.
+ */
+
+/*
+ * SPDX-License-Identifier: MIT
+ */
+
+#ifndef _INCLUDE__FXT__RECORD_H_
+#define _INCLUDE__FXT__RECORD_H_
+
+#include <base/stdint.h>
+#include <util/string.h>
+
+namespace Fxt {
+
+	using Genode::uint64_t;
+	using Genode::size_t;
+
+	enum : uint64_t {
+		MAGIC = 0x0016547846040010ULL,
+
+		RECORD_INIT          = 1,
+		RECORD_EVENT         = 4,
+		RECORD_KERNEL_OBJECT = 7,
+
+		EVENT_INSTANT = 0,
+		EVENT_COUNTER = 1,
+		EVENT_BEGIN   = 2,
+		EVENT_END     = 3,
+
+		ARG_UINT64 = 4,
+		ARG_DOUBLE = 5,
+		ARG_KOID   = 8,
+
+		OBJ_PROCESS = 1,
+		OBJ_THREAD  = 2,
+
+		MAX_STRING = 0x7fff,
+	};
+
+	/* offset of the process and thread koid words in an event record */
+	enum { EVENT_PID_OFFSET = 16, EVENT_TID_OFFSET = 24 };
+
+	struct Writer;
+
+	static inline size_t length(char const *s, size_t max)
+	{
+		size_t n = 0;
+		while (n < max && s[n]) n++;
+		return n;
+	}
+
+	static inline uint64_t words(size_t len) { return (len + 7) / 8; }
+
+	static inline uint64_t inline_ref(size_t len) { return len ? (0x8000 | len) : 0; }
+
+	static inline uint64_t ticks()
+	{
+#if defined(__aarch64__)
+		uint64_t t;
+		asm volatile ("isb; mrs %0, cntvct_el0" : "=r"(t));
+		return t;
+#else
+		return 0;
+#endif
+	}
+
+	static inline uint64_t ticks_per_second()
+	{
+#if defined(__aarch64__)
+		uint64_t hz;
+		asm volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
+		return hz;
+#else
+		return 1000000000;
+#endif
+	}
+}
+
+
+/*
+ * 'dst' needs no alignment: words are written byte by byte. The caller
+ * makes sure that 'dst' has room for the record.
+ */
+struct Fxt::Writer
+{
+	char  *dst;
+	size_t pos = 0;
+
+	void word(uint64_t v) {
+		for (unsigned i = 0; i < 8; i++) dst[pos++] = char(v >> (8*i)); }
+
+	/* string stream, padded with zeros to 8 bytes */
+	void string(char const *s, size_t len)
+	{
+		Genode::memcpy(dst + pos, s, len);
+		pos += len;
+		while (pos % 8) dst[pos++] = 0;
+	}
+
+	struct Arg
+	{
+		char const *name;
+		uint64_t    type;    /* ARG_UINT64, ARG_DOUBLE, ARG_KOID */
+		uint64_t    value;   /* bits of the double for ARG_DOUBLE */
+	};
+
+	static uint64_t arg_words(Arg const &a) {
+		return 2 + words(length(a.name, 32)); }
+
+	void arg(Arg const &a)
+	{
+		size_t const len = length(a.name, 32);
+		word(a.type | arg_words(a) << 4 | inline_ref(len) << 16);
+		string(a.name, len);
+		word(a.value);
+	}
+
+	static size_t event_size(size_t name_len, Arg const *a, bool counter)
+	{
+		return 8*(4 + words(name_len) + (a ? arg_words(*a) : 0) + (counter ? 1 : 0));
+	}
+
+	/**
+	 * Event with an inline thread, no category, an inline name, and up to
+	 * one argument
+	 */
+	void event(uint64_t type, uint64_t time, uint64_t pid, uint64_t tid,
+	           char const *name, size_t name_len, Arg const *a = nullptr,
+	           uint64_t counter_id = 0)
+	{
+		bool const counter = (type == EVENT_COUNTER);
+		word(RECORD_EVENT | (event_size(name_len, a, counter) / 8) << 4
+		     | type << 16 | uint64_t(a ? 1 : 0) << 20
+		     | inline_ref(name_len) << 48);
+		word(time);
+		word(pid);
+		word(tid);
+		string(name, name_len);
+		if (a) arg(*a);
+		if (counter) word(counter_id);
+	}
+
+	static size_t kernel_object_size(size_t name_len, bool thread) {
+		return 8*(2 + words(name_len) + (thread ? 2 + words(7) : 0)); }
+
+	/**
+	 * Name of a process, or of a thread and its process
+	 */
+	void kernel_object(uint64_t koid, char const *name, size_t name_len,
+	                   bool thread, uint64_t process_koid)
+	{
+		word(RECORD_KERNEL_OBJECT | (kernel_object_size(name_len, thread) / 8) << 4
+		     | (thread ? OBJ_THREAD : OBJ_PROCESS) << 16
+		     | inline_ref(name_len) << 24 | uint64_t(thread ? 1 : 0) << 40);
+		word(koid);
+		string(name, name_len);
+		if (thread) arg({ "process", ARG_KOID, process_koid });
+	}
+
+	void magic() { word(MAGIC); }
+
+	void init(uint64_t ticks_per_second)
+	{
+		word(RECORD_INIT | 2 << 4);
+		word(ticks_per_second);
+	}
+};
+
+#endif /* _INCLUDE__FXT__RECORD_H_ */
