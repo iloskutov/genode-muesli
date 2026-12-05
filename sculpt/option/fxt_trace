@@ -5,12 +5,14 @@ option
   . signals of every thread (trace policy 'fxt') and the load of each
   . CPU, component and thread, in /trace/<n>.fxt of the store, the 5
   . newest; it ends at 'lf trace off' or at 256 MiB. Each traced thread
-  . costs its trace buffer (64K) and caps of the TRACE session
-  + config
+  . costs its trace buffer (64K) and caps of the TRACE session. The
+  . context switches of all CPUs come from core's ROM sched_trace
+  + config | sched: yes
     + vfs | + fs
   + connect
-    + trace          | + parent | label: global
-    + fs             | + child store.fs
-    + rom vfs.lib.so | + parent | label: vfs.lib.so
-    + rom            | + parent
+    + trace           | + parent | label: global
+    + fs              | + child store.fs
+    + rom vfs.lib.so  | + parent | label: vfs.lib.so
+    + rom sched_trace | + parent | label: sched_trace
+    + rom             | + parent
 -
