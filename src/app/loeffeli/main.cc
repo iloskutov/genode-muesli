@@ -56,7 +56,7 @@ namespace Loeffeli {
 		  "adb over TCP: show, switch on or off",
 		  Adb::command },
 		{ "trace", Trace::synopsis,
-		  "a trace of the system for Perfetto (/trace/<n>.fxt): show,\n      switch on or off",
+		  "a trace of the system for Perfetto (/trace/<n>.fxt): show,\n      switch on or off, dump the flight recorder",
 		  Trace::command },
 		{ "status", Status::synopsis,
 		  "whether Chacheli answers, the storage in use",
