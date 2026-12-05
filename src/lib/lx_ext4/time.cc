@@ -54,33 +54,81 @@ extern "C" unsigned long long __wrap_lx_emul_time_counter()
 
 /*
  * The clock event: lx_emul arms a Genode timeout for each next event of
- * the kernel, which reads the Timer session's time (an RPC on base-linux).
- * The idle task re-arms it on every pass, mostly for the same deadline. A
- * timeout that is armed and fires no later than the new deadline stays:
- * an early event only makes the kernel find nothing due and arm again.
+ * the kernel (lx_kit's Timeout, a Timer RPC whenever it changes). The idle
+ * task arms it on every pass: a later deadline when it stops the tick, the
+ * next tick when it restarts it. This clock event keeps a timeout that is
+ * armed no later than the kernel's deadline, without an RPC; when it fires
+ * before the deadline, it is armed for the rest and the kernel is not
+ * woken. Waking the kernel early would wake its idle task, which restarts
+ * the tick: the tick would never stop (250 events per second of an idle
+ * file system). An event at most SLACK_US early is delivered, the kernel
+ * then finds nothing due and arms again.
  */
 
-extern "C" void __real_lx_emul_time_event(unsigned long us);
-extern "C" void __real_lx_emul_time_stop();
+#include <lx_kit/env.h>
 
-static bool     _armed    = false;
-static uint64_t _deadline = 0;   /* in counter microseconds */
+namespace {
 
-extern "C" void __wrap_lx_emul_time_event(unsigned long us)
-{
-	uint64_t const now      = __wrap_lx_emul_time_counter();
-	uint64_t const deadline = now + us;
+	enum { SLACK_US = 1000 };
 
-	if (_armed && now < _deadline && _deadline <= deadline)
-		return;
+	struct Clock_event
+	{
+		Timer::One_shot_io_timeout<Clock_event> _timeout {
+			Lx_kit::env().timer, *this, &Clock_event::_handle };
 
-	_armed    = true;
-	_deadline = deadline;
-	__real_lx_emul_time_event(us);
+		bool     _wanted   = false;   /* the kernel waits for an event */
+		uint64_t _deadline = 0;       /* of that event, in counter microseconds */
+		bool     _armed    = false;   /* the Genode timeout is scheduled */
+		uint64_t _armed_at = 0;       /* for this time */
+
+		void _arm(uint64_t now, uint64_t at)
+		{
+			_armed    = true;
+			_armed_at = at;
+			_timeout.schedule(Genode::Microseconds(at > now ? at - now : 1));
+		}
+
+		void _handle(Genode::Duration)
+		{
+			_armed = false;
+			if (!_wanted)
+				return;
+
+			uint64_t const now = __wrap_lx_emul_time_counter();
+			if (now + SLACK_US < _deadline) {
+				_arm(now, _deadline);
+				return;
+			}
+
+			_wanted = false;
+			Lx_kit::env().scheduler.unblock_time_handler();
+			Lx_kit::env().scheduler.schedule();
+		}
+
+		void event(unsigned long us)
+		{
+			uint64_t const now = __wrap_lx_emul_time_counter();
+
+			_wanted   = true;
+			_deadline = now + us;
+
+			if (_armed && now < _armed_at && _armed_at <= _deadline)
+				return;
+
+			_arm(now, _deadline);
+		}
+
+		void stop() { _wanted = false; }
+	};
+
+	Clock_event &clock_event()
+	{
+		static Clock_event inst;
+		return inst;
+	}
 }
 
-extern "C" void __wrap_lx_emul_time_stop()
-{
-	_armed = false;
-	__real_lx_emul_time_stop();
-}
+
+extern "C" void __wrap_lx_emul_time_event(unsigned long us) { clock_event().event(us); }
+
+extern "C" void __wrap_lx_emul_time_stop() { clock_event().stop(); }
