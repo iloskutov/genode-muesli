@@ -1,4 +1,8 @@
 config | block_server: extent_block | model: Pixel 7
 + partition store | format: yes
 + import | device: panther | timeout_s: 600
+  . the GPU reads its firmware (in the bundle) only at its start: started
+  . anew after an import, as on a new store it started without the file
+  + restart gpu_firmware | option: board
+  + restart panthor_gpu  | option: board
 -

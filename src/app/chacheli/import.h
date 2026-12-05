@@ -18,6 +18,17 @@
  * passed), then the child is removed and the answer is the copier's last
  * line in the log: 'done | imported <n> files (<m> MiB), <k> files kept'
  * or 'failed | <reason>'. Refused while the storage is ram_fs.
+ *
+ * A child that reads the proprietary files only at its start does not see
+ * the new ones, and on a new store it started before there were any (e.g.
+ * the GPU's firmware, whose file system was denied). The import node names
+ * such children with their option file, which a successful import or
+ * rollback starts anew, as 'lf components restart' does (their 'version'
+ * bumped):
+ *
+ *   + import | device: panther | timeout_s: 600
+ *     + restart gpu_firmware | option: board
+ *     + restart panthor_gpu  | option: board
  */
 
 /*
@@ -63,7 +74,9 @@ class Chacheli::Import : Noncopyable
 		Managed_option    &_managed;
 		uint64_t const     _remove_ms;  /* for the children to leave the state */
 
-		enum { DEFAULT_TIMEOUT_S = 600 };
+		enum { DEFAULT_TIMEOUT_S = 600, MAX_RESTARTS = 8 };
+
+		struct Restart { Name child; Name option; };
 
 		struct Job
 		{
@@ -78,6 +91,8 @@ class Chacheli::Import : Noncopyable
 			bool     rollback;
 			Path     bundle;       /* below /data */
 			Name     device;
+			Restart  restart[MAX_RESTARTS];  /* after the run */
+			unsigned restarts;
 		};
 
 		Constructible<Job> _job { };
@@ -188,6 +203,20 @@ class Chacheli::Import : Noncopyable
 			});
 		}
 
+		/**
+		 * Start the children of 'restart' anew
+		 */
+		void _restart(Job const &job)
+		{
+			for (unsigned i = 0; i < job.restarts; i++) {
+				Restart const &r = job.restart[i];
+				Path const path { "/model/option/", r.option };
+				_vfs.edit(path.string(), [&] (Hid_edit &edit) {
+					edit.adjust({ "option | + child ", r.child, " | : version" }, 0u,
+					            [&] (unsigned v) { return v + 1; }); });
+			}
+		}
+
 		void _finish()
 		{
 			Job const job = *_job;
@@ -199,9 +228,10 @@ class Chacheli::Import : Noncopyable
 
 			_job.destruct();
 
-			if (!job.timed_out && job.code == 0)
+			if (!job.timed_out && job.code == 0) {
+				_restart(job);
 				_requests.finish({ State::DONE, result });
-			else
+			} else
 				_requests.finish({ State::FAILED, result });
 		}
 
@@ -235,6 +265,13 @@ class Chacheli::Import : Noncopyable
 				configured = true;
 				job.device = import.attribute_value("device", Name());
 				timeout_s  = import.attribute_value("timeout_s", timeout_s);
+
+				import.for_each_sub_node("restart", [&] (Node const &restart) {
+					Restart const r { restart.attribute_value("name",   Name()),
+					                  restart.attribute_value("option", Name()) };
+					if (r.child.valid() && r.option.valid() && job.restarts < MAX_RESTARTS)
+						job.restart[job.restarts++] = r;
+				});
 			});
 
 			if (!configured || !job.device.valid())
