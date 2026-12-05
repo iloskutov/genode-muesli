@@ -1,13 +1,15 @@
 option
 
-+ child fxt_trace | binary: fxt_trace | ram: 48M | caps: 1500
++ child fxt_trace | binary: fxt_trace | ram: 96M | caps: 1500
   . a trace of the system for Perfetto (lf trace on|off): the RPCs and
   . signals of every thread (trace policy 'fxt'), the load of each CPU,
   . component and thread, and the frequency and temperature of each
   . cluster (gs201_platform), in /trace/<n>.fxt of the store, the 5
   . newest; it ends at 'lf trace off' or at 256 MiB. Each traced thread
   . costs its trace buffer (64K) and caps of the TRACE session. The
-  . context switches of all CPUs come from core's ROM sched_trace
+  . context switches of all CPUs come from core's ROM sched_trace. As
+  . flight recorder (lf trace on --flight) it keeps the last 32 MiB in
+  . RAM until 'lf trace dump'
   + config | cpufreq: yes | sched: yes
     + vfs | + fs
   + connect
