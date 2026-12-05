@@ -1,0 +1,96 @@
+config | verbose: no
+
+. MüesliOS: Sculpt's report subsystem (gems sculpt/report/default) with
+. 'log_ring' as 'log': it stamps each line with the time since boot,
+. forwards it to 'log_terminal' (the file /report/log as before), writes
+. errors to the UART, and serves the log as Terminal sessions to readers
+. such as 'log_store' (option muesli).
+
++ parent-provides
+  + service ROM
+  + service PD
+  + service CPU
+  + service LOG
+  + service Timer
+  + service IO_MEM
+
++ default-route
+  + any-service
+    + parent
+    + any-child
+
++ default | caps: 100 | ram: 1M
+
++ service LOG         | + default-policy | + child log
++ service Terminal    | + default-policy | + child log
++ service Report      | + default-policy | + child fs_report
++ service File_system | + default-policy | + child report_fs
++ service ROM         | + default-policy | + child report_fs_rom
+
++ start log_core
+  + config | period_ms: 2000
+  + route
+    + service ROM | label: log | + parent | label: core_log
+    + service LOG | label: log | + child log | label: core
+    + any-service              | + parent
+
++ start log_kernel
+  + binary log_core
+  + config | period_ms: 2000
+  + route
+    + service ROM | label: log | + parent    | label: kernel_log
+    + service LOG | label: log | + child log | label: kernel
+    + any-service              | + parent
+
++ start report_fs_rom | ram: 3M
+  + binary fs_rom
+  + provides | + service ROM
+  + route
+    + service File_system | + child report_fs
+    + any-service         | + parent
+
++ start report_fs | ram: 16M
+  + binary vfs
+  + provides | + service File_system
+  + route | + any-service | + parent
+  + config
+    + vfs
+    | + ram_log log | limit: 1M
+    | + rom runtime | label: runtime_config | binary: no
+    | + rom state   | label: runtime_state  | binary: no
+    | + ram
+    |
+    + policy | label_prefix: fs_report ->    | root: / | writeable: yes
+    + policy | label_prefix: log_terminal -> | root: / | writeable: yes
+    + default-policy                         | root: /
+
++ start log_terminal | ram: 2M
+  + binary file_terminal
+  + provides | + service Terminal
+  + config
+  | + default-policy | filename: log
+  | + vfs
+  |   + dir dev | + device | + log
+  |   + fs
+  | + libc | stdout: /dev/log
+  + route
+    + service File_system | + child report_fs
+    + any-service         | + parent
+
++ start log | ram: 6M
+  + binary log_ring
+  + provides
+    + service LOG
+    + service Terminal
+  + config | uart: errors | forward: yes
+  + route
+    + service Terminal | + child log_terminal
+    + any-service      | + parent
+
++ start fs_report | ram: 2M
+  + provides | + service Report
+  + config | + vfs | + fs
+  + route
+    + service File_system | + child report_fs
+    + any-service         | + parent
+-

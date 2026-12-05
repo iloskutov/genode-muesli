@@ -15,9 +15,12 @@ option
     + rom chroot    | + parent
     + rom fs_rom    | + parent
 
-+ child report | binary: init | caps: 1000 | ram: 30M | priority: driver
++ child report | binary: init | caps: 1000 | ram: 36M | priority: driver
+  . its 'log' is log_ring (report: mueslios), which also serves the log as
+  . Terminal sessions and keeps it in persistent memory (IO_MEM)
   + provides
     + log
+    + terminal
     + report
     + rom
     + rom global_keys/capslock
@@ -37,9 +40,28 @@ option
     + rom vfs                | + parent
     + rom log_core           | + parent
     + rom file_terminal      | + parent
-    + rom terminal_log       | + parent
+    + rom log_ring           | + parent
+    + io_mem                 | + parent
     + rom fs_rom             | + parent
     + rom fs_report          | + parent
+
++ child log_store | binary: log_store | ram: 4M | caps: 150
+  . the system log in files of the store, one directory per boot,
+  . /log/<boot>/log.txt, the last 10 boots: from log_ring of the report
+  . subsystem (Terminal "current"), and the ring of the previous boot that
+  . outlived the reset (Terminal "previous") as ram.log of that boot. Its
+  . server is the store's file system 'store.fs', not the alias
+  . default_fs_rw: it starts once the store is in use, until then the ring
+  . keeps the log. In this required option, not in the deploy, as the
+  . deploy saved in the store would leave it out
+  + config | boots: 10
+    + vfs | + fs
+  + connect
+    + terminal current  | + child report
+    + terminal previous | + child report
+    + fs                | + child store.fs
+    + rom vfs.lib.so    | + parent | label: vfs.lib.so
+    + rom               | + parent
 
 + child network | binary: nic_router | ram: 10M | caps: 300
   + provides
