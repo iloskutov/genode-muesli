@@ -16,9 +16,17 @@
  * the temperature of each cluster. Processes are the session labels,
  * threads their threads.
  *
+ * With 'sched: yes' and the kernel's ROM "sched_trace" (base-hw), the trace
+ * has the context switches of all threads of all CPUs, for Perfetto's CPU
+ * tracks. A record names a thread by the key of its session label and
+ * name, which a trace subject of the same label and name resolves. Two
+ * threads of the same name in one component appear as one, threads without
+ * a subject (e.g. vCPUs) as "unknown". Records that the kernel wrote over
+ * before they were copied are counted in the log.
+ *
  *   config | period_ms: 100 | buffer: 64K | trace_ram: 32M | arg_buffer: 128K
  *          | processes: | max_size: 256M | keep: 5 | threads: yes
- *          | events: yes | cpufreq: no
+ *          | events: yes | cpufreq: no | sched: no
  *     + vfs | + fs
  *
  * 'processes' is a comma-separated list of components, each by its name
@@ -55,6 +63,11 @@
 #include <timer_session/connection.h>
 #include <trace_session/connection.h>
 #include <util/list.h>
+
+/* context switches of base-hw's kernel, see target.mk */
+#ifdef FXT_TRACE_SCHED
+#include <cpu_control_session/sched_trace.h>
+#endif
 
 namespace Fxt_trace {
 	using namespace Genode;
@@ -238,6 +251,10 @@ struct Fxt_trace::Main
 		Process                 &process;
 		Trace::Thread_name const name;
 		uint64_t           const koid = THREAD_KOID_BASE + id.id;
+#ifdef FXT_TRACE_SCHED
+		uint64_t           const key  = Cpu_control::Sched_trace::key(process.label.string(),
+		                                                               name.string());
+#endif
 
 		Constructible<Attached_dataspace> ds { };
 
@@ -261,6 +278,10 @@ struct Fxt_trace::Main
 	};
 
 	List<Thread> _threads_list { };
+
+	enum { MAX_CPUS = 16 };
+
+	uint64_t _idle_koid[MAX_CPUS] { };   /* idle thread of each CPU */
 
 	void _kernel_object(uint64_t koid, char const *name, bool thread, uint64_t process)
 	{
@@ -352,6 +373,9 @@ struct Fxt_trace::Main
 			t->cpu   = unsigned(info.affinity().xpos());
 			t->dead  = info.state() == Trace::Subject_info::DEAD;
 			t->seen  = true;
+
+			if (t->idle() && t->cpu < MAX_CPUS)
+				_idle_koid[t->cpu] = t->koid;
 		});
 
 		if (n.count == n.limit && !_truncated) {
@@ -443,8 +467,6 @@ struct Fxt_trace::Main
 		_commit(w);
 	}
 
-	enum { MAX_CPUS = 16 };
-
 	void _write_counters()
 	{
 		uint64_t const now = Fxt::ticks();
@@ -516,6 +538,175 @@ struct Fxt_trace::Main
 		});
 	}
 
+	/*
+	 * Context switches of the kernel (ROM "sched_trace")
+	 */
+#ifdef FXT_TRACE_SCHED
+	using Sched_header = Cpu_control::Sched_trace::Header;
+	using Sched_ring   = Cpu_control::Sched_trace::Ring;
+	using Sched_record = Cpu_control::Sched_trace::Record;
+
+	Constructible<Attached_rom_dataspace> _sched_rom { };
+
+	Sched_header const *_sched = nullptr;
+
+	uint64_t      _sched_tail[MAX_CPUS] { };
+	uint64_t     *_sched_id_key  = nullptr;   /* key of an id when resolved */
+	uint64_t     *_sched_id_koid = nullptr;
+	Sched_record *_sched_copy    = nullptr;
+	uint64_t      _sched_lost    = 0;
+
+	enum : uint64_t { UNKNOWN_THREAD_KOID = THREAD_KOID_BASE - 1 };
+
+	bool _unknown_named = false;
+
+	Sched_ring const &_sched_ring(unsigned cpu) const
+	{
+		return *(Sched_ring const *)((char const *)_sched + _sched->rings_offset
+		                             + _sched->ring_size*cpu);
+	}
+
+	static uint64_t _physical_ticks()
+	{
+	#if defined(__aarch64__)
+		uint64_t t;
+		asm volatile ("isb; mrs %0, cntpct_el0" : "=r"(t));
+		return t;
+	#else
+		return 0;
+	#endif
+	}
+
+	void _init_sched()
+	{
+		if (!_node.attribute_value("sched", false))
+			return;
+
+		_sched_rom.construct(_env, "sched_trace");
+		Sched_header const &h = *_sched_rom->local_addr<Sched_header>();
+
+		if (h.magic != Cpu_control::Sched_trace::MAGIC || h.version != Cpu_control::Sched_trace::VERSION
+		 || !h.cpus || h.cpus > MAX_CPUS || !h.records
+		 || h.rings_offset + h.ring_size*h.cpus > _sched_rom->size()
+		 || h.counter_hz != Fxt::ticks_per_second()) {
+			warning("no usable context-switch records in ROM \"sched_trace\"");
+			return;
+		}
+		_sched = &h;
+
+		_sched_id_key  = new (_heap) uint64_t[h.max_ids] { };
+		_sched_id_koid = new (_heap) uint64_t[h.max_ids] { };
+		_sched_copy    = new (_heap) Sched_record[h.records];
+
+		for (unsigned cpu = 0; cpu < h.cpus; cpu++)
+			_sched_tail[cpu] = _sched_ring(cpu).head;
+	}
+
+	uint64_t _unknown_koid()
+	{
+		if (!_unknown_named) {
+			Process &p = _process(Label("unknown"));
+			_kernel_object(UNKNOWN_THREAD_KOID, "unknown", true, p.koid);
+			_unknown_named = true;
+		}
+		return UNKNOWN_THREAD_KOID;
+	}
+
+	uint64_t _sched_koid(unsigned cpu, uint16_t id, bool &idle)
+	{
+		idle = (id == Cpu_control::Sched_trace::ID_IDLE);
+		if (idle)
+			return _idle_koid[cpu] ? _idle_koid[cpu] : _unknown_koid();
+
+		if (id >= _sched->max_ids)
+			return _unknown_koid();
+
+		uint64_t const key =
+			((uint64_t const volatile *)((char const *)_sched + _sched->keys_offset))[id];
+		if (!key)
+			return _unknown_koid();
+
+		/* resolve a new key of the id, again next period if unknown yet */
+		if (_sched_id_key[id] != key) {
+			_sched_id_koid[id] = 0;
+			for (Thread *t = _threads_list.first(); t; t = t->next())
+				if (t->key == key && !t->dead) {
+					_sched_id_koid[id] = t->koid;
+					break;
+				}
+			_sched_id_key[id] = _sched_id_koid[id] ? key : 0;
+		}
+		return _sched_id_koid[id] ? _sched_id_koid[id] : _unknown_koid();
+	}
+
+	static uint64_t _thread_state(uint8_t state)
+	{
+		switch (state) {
+		case Cpu_control::Sched_trace::BLOCKED: return Fxt::THREAD_BLOCKED;
+		case Cpu_control::Sched_trace::DEAD:    return Fxt::THREAD_DEAD;
+		default:                    return Fxt::THREAD_RUNNING;
+		}
+	}
+
+	void _copy_sched()
+	{
+		if (!_sched)
+			return;
+
+		/* the records count the physical counter, the file the virtual one */
+		uint64_t const offset = Fxt::ticks() - _physical_ticks();
+		uint64_t const n_max  = _sched->records;
+
+		for (unsigned cpu = 0; cpu < _sched->cpus; cpu++) {
+			Sched_ring const &ring = _sched_ring(cpu);
+			uint64_t &tail = _sched_tail[cpu];
+
+			uint64_t const head = ring.head;
+			__atomic_thread_fence(__ATOMIC_ACQUIRE);
+
+			if (head - tail > n_max) {
+				_sched_lost += head - tail - n_max;
+				tail = head - n_max;
+			}
+			uint64_t const n = head - tail;
+			for (uint64_t i = 0; i < n; i++)
+				_sched_copy[i] = ring.records[(tail + i) % n_max];
+
+			/* records the kernel may have written over while copied */
+			__atomic_thread_fence(__ATOMIC_ACQUIRE);
+			uint64_t const head_after = ring.head;
+
+			for (uint64_t i = 0; i < n; i++) {
+				if (tail + i + n_max <= head_after) {
+					_sched_lost++;
+					continue;
+				}
+				Sched_record const &r = _sched_copy[i];
+				bool out_idle = false, in_idle = false;
+				uint64_t const out = _sched_koid(cpu, r.out_id, out_idle);
+				uint64_t const in  = _sched_koid(cpu, r.in_id,  in_idle);
+
+				Fxt::Writer w = _writer(Fxt::Writer::context_switch_size(out_idle, in_idle));
+				w.context_switch(cpu, _thread_state(r.out_state), r.time + offset,
+				                 out, out_idle, in, in_idle);
+				_commit(w);
+			}
+			tail = head;
+		}
+	}
+#else
+	bool     const _sched      = false;
+	uint64_t       _sched_lost = 0;
+
+	void _init_sched()
+	{
+		if (_node.attribute_value("sched", false))
+			warning("no context switches: built without the hw kernel's records");
+	}
+
+	void _copy_sched() { }
+#endif
+
 	void _remove_vanished()
 	{
 		Thread *next = nullptr;
@@ -558,6 +749,7 @@ struct Fxt_trace::Main
 
 		_sample_subjects();
 		_copy_events();
+		_copy_sched();
 		_write_counters();
 		_write_cpufreq();
 		_remove_vanished();
@@ -570,6 +762,11 @@ struct Fxt_trace::Main
 			        "'period_ms' helps");
 			_lost = 0; _lost_threads = 0; _periods_since_lost_log = 0;
 		}
+		if (_sched_lost && _periods_since_lost_log == 0) {
+			warning("lost ", _sched_lost, " context switches, a shorter "
+			        "'period_ms' helps");
+			_sched_lost = 0;
+		}
 
 		if (_written >= _max_size) {
 			_timer.trigger_periodic(0);
@@ -578,6 +775,9 @@ struct Fxt_trace::Main
 	}
 
 	Signal_handler<Main> _period_handler { _env.ep(), *this, &Main::_handle_period };
+
+	Main(Main const &) = delete;
+	Main &operator = (Main const &) = delete;
 
 	Main(Env &env) : _env(env)
 	{
@@ -590,6 +790,8 @@ struct Fxt_trace::Main
 		if (_node.attribute_value("cpufreq", false))
 			_cpufreq.construct(_env, "cpufreq");
 
+		_init_sched();
+
 		Fxt::Writer w = _writer(24);
 		w.magic();
 		w.init(Fxt::ticks_per_second());
@@ -597,7 +799,8 @@ struct Fxt_trace::Main
 		_kernel_object(CPUS_KOID, "CPUs", false, 0);
 
 		log("trace of ", _selection.length() > 1 ? _selection.string() : "all processes",
-		    " in ", _file, ", every ", _period_ms, " ms");
+		    _sched ? " with context switches" : "", " in ", _file,
+		    ", every ", _period_ms, " ms");
 
 		_timer.sigh(_period_handler);
 		_timer.trigger_periodic(1000*_period_ms);

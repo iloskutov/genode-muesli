@@ -1,10 +1,10 @@
 #
 # A trace of the system as an FXT file: fxt_trace on Linux
 #
-# Two 'dummy' components sleep 100 ms twenty times (Timer RPCs and
-# signals). 'fxt_trace' traces 'dummy_a' and the timer ('processes', the
-# timer with its parent) with the trace policy 'fxt' and writes the trace
-# through 'lx_fs' to the host, into <run dir>/genode/trace/1.fxt. The test
+# Two 'dummy' components sleep 100 ms twenty times (fxt_trace.inc).
+# 'fxt_trace' traces 'dummy_a' and the timer with the trace policy 'fxt'
+# and writes the trace through 'lx_fs' to the host, into
+# <run dir>/genode/fs/trace/1.fxt. The test
 # then checks the file with tool/fxt_check: the magic number, the records,
 # the names of the processes and their threads, RPCs as balanced durations
 # of dummy_a and the timer, and no events of dummy_b.
@@ -21,20 +21,7 @@ build { core init timer lib/ld lib/vfs server/lx_fs app/fxt_trace
 
 create_boot_directory
 
-set sleeps ""
-for {set i 0} {$i < 20} {incr i} { append sleeps "    + sleep | ms: 100\n" }
-
-proc dummy { name sleeps } {
-	return [string cat "
-+ start $name
-  + binary dummy
-  + config
-" $sleeps "    + log | string: done
-    + sleep_forever
-  + route
-    + service Timer | + child timer
-    + any-service   | + parent
-"] }
+source [genode_dir]/repos/muesli/run/fxt_trace.inc
 
 install_config [string cat {
 config
@@ -66,7 +53,7 @@ config
     + service File_system | + child lx_fs
     + service Timer       | + child timer
     + any-service         | + parent
-} [dummy dummy_a $sleeps] [dummy dummy_b $sleeps] {-
+} [fxt_dummy dummy_a] [fxt_dummy dummy_b] {-
 }]
 
 build_boot_image [build_artifacts]
@@ -81,14 +68,6 @@ append qemu_args " -nographic "
 run_genode_until {dummy_b\] done} 30
 after 500
 
-set file [run_dir]/genode/fs/trace/1.fxt
-if {![file exists $file]} {
-	puts stderr "Error: no trace file $file"
-	exit 1 }
+fxt_check [run_dir]/genode/fs/trace/1.fxt "init -> dummy_a" "init -> timer" "!init -> dummy_b"
 
-if {[catch { exec [genode_dir]/repos/muesli/tool/fxt_check $file "init -> dummy_a" "init -> timer" "!init -> dummy_b" } result]} {
-	puts stderr "Error: $result"
-	exit 1 }
-
-puts $result
 puts "Test succeeded"

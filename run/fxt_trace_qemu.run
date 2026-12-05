@@ -1,0 +1,108 @@
+#
+# A trace of the system with context switches: fxt_trace on base-hw
+#
+# As run/fxt_trace_linux, on Qemu: two 'dummy' components sleep 100 ms
+# twenty times (fxt_trace.inc), 'fxt_trace' traces 'dummy_a' and the
+# timer, and with 'sched: yes' records the context switches of all CPUs
+# from the kernel's ROM "sched_trace". It stops at 'max_size'; then
+# 'test-file_dump' logs the file from the RAM file system in base64, and the test
+# checks it with tool/fxt_check: events of dummy_a and the timer, none of
+# dummy_b, and context switches to threads of both dummies, which only
+# the kernel's keys and the trace subjects can name. dummy_b runs on CPU 1,
+# so the context switches come from two CPUs.
+#
+#   cd build/arm_v8a && make run/fxt_trace_qemu KERNEL=hw BOARD=virt_qemu_arm_v8a
+#
+
+assert {[have_spec hw]}
+
+build { core init timer lib/ld lib/vfs server/vfs app/fxt_trace
+        trace/policy/fxt app/dummy test/file_dump }
+
+create_boot_directory
+
+source [genode_dir]/repos/muesli/run/fxt_trace.inc
+
+install_config [string cat {
+config
++ parent-provides
+  + service ROM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+  + service TRACE
+
++ affinity-space | width: 4
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start ram_fs | ram: 4M
+  + binary vfs
+  + provides | + service File_system
+  + config
+    + vfs | + ram
+    + default-policy | root: / | writeable: yes
+  + route | + any-service | + parent
+
++ start fxt_trace | caps: 300 | ram: 24M
+  + config | period_ms: 100 | processes: dummy_a, init -> timer | trace_ram: 4M
+           | sched: yes | max_size: 96K
+    + vfs | + fs
+  + route
+    + service TRACE       | + parent | label:
+    + service File_system | + child ram_fs
+    + service Timer       | + child timer
+    + any-service         | + parent
+
++ start file_dump | ram: 2M
+  + binary test-file_dump
+  + config | file: /trace/1.fxt
+    + vfs | + fs
+  + route
+    + service File_system | + child ram_fs
+    + service Timer       | + child timer
+    + any-service         | + parent
+} [fxt_dummy dummy_a] [fxt_dummy dummy_b 1] {-
+}]
+
+build_boot_image [build_artifacts]
+
+append qemu_args " -nographic "
+
+run_genode_until {\[init -> file_dump\] begin [0-9]+} 180
+
+# decode the file line by line ('output' keeps only the last 40 KB)
+set data ""
+set timeout 60
+set dump_done 0
+while {!$dump_done} {
+	expect {
+		-i [output_spawn_id] -re {b64 ([A-Za-z0-9+/=]+)\r*\n} {
+			append data [binary decode base64 $expect_out(1,string)] }
+		-i [output_spawn_id] -re {\[init -> file_dump\] end} {
+			set dump_done 1 }
+		timeout {
+			puts stderr "Error: the dump of the trace did not end"
+			exit 1 }
+	}
+}
+
+set file [run_dir]/trace.fxt
+set fd [open $file w]
+fconfigure $fd -translation binary
+puts -nonewline $fd $data
+close $fd
+
+set result [fxt_check $file "init -> dummy_a" "init -> timer" "!init -> dummy_b" \
+                           "%init -> dummy_a" "%init -> dummy_b"]
+
+if {![regexp {context switches: cpu0 [0-9]+, cpu1 [0-9]+} $result]} {
+	puts stderr "Error: no context switches of CPU 1"
+	exit 1 }
+
+puts "Test succeeded"

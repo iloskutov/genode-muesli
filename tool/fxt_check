@@ -8,13 +8,15 @@
 #
 """Summarize an FXT file of fxt_trace and check its structure.
 
-    fxt_check <file.fxt> [<process> | !<process> ...]
+    fxt_check <file.fxt> [<process> | !<process> | %<process> ...]
 
 Checks the magic number, that every record fits in the file, that every
 event has a named thread of a named process, and that the durations of
 each thread are balanced (an end may come first: tracing started within
 a call). Each <process> must appear with at least one duration, each
-!<process> with no event but counters. Prints the length of the trace, the number of records and events, and the
+!<process> with no event but counters, each %<process> with a thread in
+context switches. Context switches must name known threads, an idle side
+carries an Int32 weight argument. Prints the length of the trace, the number of records and events, and the
 processes with their events and counters. Exit status 1 on an error.
 """
 
@@ -57,6 +59,9 @@ def main():
     counters = defaultdict(set)          # process koid -> counter names
     depth = defaultdict(int)             # thread koid -> open durations
     unmatched_ends = 0
+    switches = Counter()                 # cpu -> context switches
+    switched_in = Counter()              # thread koid -> times switched in
+    idle_sides = 0
     first = last = None
     pos = 0
 
@@ -112,6 +117,27 @@ def main():
                 else:
                     unmatched_ends += 1
 
+        elif rtype == 8:
+            if header >> 60 != 1:
+                fail(f"scheduling record of type {header >> 60} at {pos}")
+            nargs, cpu = (header >> 16) & 0xf, (header >> 20) & 0xffff
+            ts, out, inc = struct.unpack_from("<QQQ", data, body)
+            for koid in (out, inc):
+                if koid not in names:
+                    fail(f"context switch at {pos} with unnamed thread {koid}")
+            arg = body + 24
+            for _ in range(nargs):
+                aheader = struct.unpack_from("<Q", data, arg)[0]
+                aname, _ = string(data, arg + 8, (aheader >> 16) & 0xffff)
+                if aheader & 0xf != 1 or aname not in ("incoming_weight", "outgoing_weight"):
+                    fail(f"context switch at {pos}: argument '{aname}' of type {aheader & 0xf}")
+                idle_sides += 1
+                arg += 8 * ((aheader >> 4) & 0xfff)
+            first = ts if first is None else min(first, ts)
+            last = ts if last is None else max(last, ts)
+            switches[cpu] += 1
+            switched_in[inc] += 1
+
         pos += 8 * size
 
     if first is None:
@@ -124,8 +150,17 @@ def main():
         line = ", ".join(f"{kinds.get(t, t)} {c}" for t, c in sorted(events[pid].items()))
         print(f"  {names[pid]}: {line}")
     print(f"  ends before their begin (tracing started in a call): {unmatched_ends}")
+    if switches:
+        per_cpu = ", ".join(f"cpu{c} {n}" for c, n in sorted(switches.items()))
+        print(f"  context switches: {per_cpu}; with an idle side: {idle_sides}; "
+              f"to 'unknown': {sum(n for k, n in switched_in.items() if names[k] == 'unknown')}")
 
     for want in wanted:
+        if want.startswith("%"):
+            pids = {p for p, n in names.items() if n == want[1:]}
+            if not any(thread_process.get(t) in pids for t in switched_in):
+                fail(f"no context switch to a thread of '{want[1:]}'")
+            continue
         absent = want.startswith("!")
         name = want[1:] if absent else want
         pids = [p for p, n in names.items() if n == name and p in events]

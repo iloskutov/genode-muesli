@@ -5,8 +5,9 @@
  *
  * The subset of FXT that fxt_trace and the trace policy 'fxt' write, as
  * Perfetto reads it: the magic number, the tick rate, kernel objects that
- * name processes and threads, and events (instant, duration begin and end,
- * counters) with inline threads, inline strings and 64-bit arguments.
+ * name processes and threads, events (instant, duration begin and end,
+ * counters) with inline threads, inline strings and 64-bit arguments, and
+ * context switches.
  * Free of library code (Genode's memcpy is inline), so that a trace
  * policy can use it.
  *
@@ -34,12 +35,21 @@ namespace Fxt {
 		RECORD_INIT          = 1,
 		RECORD_EVENT         = 4,
 		RECORD_KERNEL_OBJECT = 7,
+		RECORD_SCHEDULING    = 8,
+
+		SCHED_CONTEXT_SWITCH = 1,
+
+		/* state of the thread a context switch leaves */
+		THREAD_RUNNING = 1,   /* preempted, still runnable */
+		THREAD_BLOCKED = 3,
+		THREAD_DEAD    = 5,
 
 		EVENT_INSTANT = 0,
 		EVENT_COUNTER = 1,
 		EVENT_BEGIN   = 2,
 		EVENT_END     = 3,
 
+		ARG_INT32  = 1,
 		ARG_UINT64 = 4,
 		ARG_DOUBLE = 5,
 		ARG_KOID   = 8,
@@ -168,6 +178,39 @@ struct Fxt::Writer
 		word(koid);
 		string(name, name_len);
 		if (thread) arg({ "process", ARG_KOID, process_koid });
+	}
+
+	/* argument of type ARG_INT32, the value in its header word */
+	void arg_int32(char const *name, Genode::int32_t value)
+	{
+		size_t const len = length(name, 32);
+		word(ARG_INT32 | (1 + words(len)) << 4 | inline_ref(len) << 16
+		     | uint64_t(Genode::uint32_t(value)) << 32);
+		string(name, len);
+	}
+
+	/* Perfetto takes a thread of this weight for the idle thread */
+	enum : Genode::int32_t { IDLE_WEIGHT = -0x7fffffff - 1 };
+
+	static size_t context_switch_size(bool out_idle, bool in_idle) {
+		return 8*(4 + (out_idle ? 3 : 0) + (in_idle ? 3 : 0)); }
+
+	/**
+	 * Context switch on 'cpu' from thread 'out', left in 'out_state', to
+	 * 'in'; an idle side carries the weight IDLE_WEIGHT
+	 */
+	void context_switch(unsigned cpu, uint64_t out_state, uint64_t time,
+	                    uint64_t out, bool out_idle, uint64_t in, bool in_idle)
+	{
+		uint64_t const args = (out_idle ? 1 : 0) + (in_idle ? 1 : 0);
+		word(RECORD_SCHEDULING | (context_switch_size(out_idle, in_idle) / 8) << 4
+		     | args << 16 | uint64_t(cpu & 0xffff) << 20 | (out_state & 0xf) << 36
+		     | uint64_t(SCHED_CONTEXT_SWITCH) << 60);
+		word(time);
+		word(out);
+		word(in);
+		if (out_idle) arg_int32("outgoing_weight", IDLE_WEIGHT);
+		if (in_idle)  arg_int32("incoming_weight", IDLE_WEIGHT);
 	}
 
 	void magic() { word(MAGIC); }
