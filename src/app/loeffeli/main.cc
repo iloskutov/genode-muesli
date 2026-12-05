@@ -19,6 +19,7 @@
 #include <components.h>
 #include <log.h>
 #include <adb.h>
+#include <trace.h>
 #include <status.h>
 #include <partitions.h>
 #include <configs.h>
@@ -54,6 +55,9 @@ namespace Loeffeli {
 		{ "adb", Adb::synopsis,
 		  "adb over TCP: show, switch on or off",
 		  Adb::command },
+		{ "trace", Trace::synopsis,
+		  "a trace of the system for Perfetto (/trace/<n>.fxt): show,\n      switch on or off",
+		  Trace::command },
 		{ "status", Status::synopsis,
 		  "whether Chacheli answers, the storage in use",
 		  Status::command },
