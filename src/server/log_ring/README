@@ -8,7 +8,7 @@ the LOG session of a component to 'log_ring' to have its output there.
 
 Config, with the defaults:
 
-! config | uart: no | size: 256K | timestamps: yes
+! config | uart: no | size: 256K | timestamps: yes | forward: no
 
 :uart: also write lines to the component's own LOG, which reaches the UART: "yes"
   every line, "errors" only the lines of 'Genode::error' ("Error: ...").
@@ -16,6 +16,8 @@ Config, with the defaults:
 :timestamps: start each line with the seconds since boot, "[   12.345678] ",
   from the CPU's counter (arm64 only, the same clock as the boot loader's and
   the kernel's).
+:forward: also write every line to a Terminal session, e.g. 'log_terminal',
+  which keeps Sculpt's log file /report/log.
 
 A line in the ring costs a copy. A line on the UART makes the client wait until it
 is written, about 9 ms for 100 bytes at 115200 baud, and meanwhile blocks all other

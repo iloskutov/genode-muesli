@@ -9,7 +9,7 @@
  * new lines as they come (read_avail signals). Has no dependencies but
  * core's services, so every component can route its LOG here.
  *
- *   config | uart: no | size: 256K | timestamps: yes
+ *   config | uart: no | size: 256K | timestamps: yes | forward: no
  *
  *   uart        also write lines to the component's own LOG: "yes" every line,
  *               "errors" only the lines of 'Genode::error'. The client then waits
@@ -17,6 +17,8 @@
  *   size        size of the ring, at least 4K. It comes from the component's RAM quota.
  *   timestamps  start each line with the seconds since boot, e.g.
  *               "[   12.345678] ", from the CPU's counter (arm64 only)
+ *   forward     also write every line to a Terminal session, e.g. the file
+ *               of Sculpt's log (log_terminal)
  */
 
 /*
@@ -31,7 +33,7 @@
 #include <log_ring/ring.h>
 #include <log_session/log_session.h>
 #include <root/component.h>
-#include <terminal_session/terminal_session.h>
+#include <terminal_session/connection.h>
 #include <util/formatted_output.h>
 
 namespace Log_ring {
@@ -159,6 +161,20 @@ struct Log_ring::Main
 
 	History _history { _ring.local_addr<char>(), _size };
 
+	Constructible<Terminal::Connection> _forward { };
+
+	void _write_forward(char const *text, size_t len)
+	{
+		if (!_forward.constructed())
+			return;
+
+		while (len) {
+			size_t const n = _forward->write(text, len);
+			if (!n) break;
+			text += n; len -= n;
+		}
+	}
+
 	enum { MAX_READERS = 8 };
 
 	Terminal_component *_readers[MAX_READERS] { };
@@ -177,6 +193,12 @@ struct Log_ring::Main
 		_history.put(prefix.string(), prefix.length() - 1);
 		_history.put(text, len);
 		_history.put("\n", 1);
+
+		if (_forward.constructed()) {
+			_write_forward(prefix.string(), prefix.length() - 1);
+			_write_forward(text, len);
+			_write_forward("\n", 1);
+		}
 
 		if (_uart == Uart::YES || (_uart == Uart::ERRORS && _error(text, len)))
 			log(prefix, Cstring(text, len));
@@ -258,6 +280,9 @@ struct Log_ring::Main
 	{
 		env.parent().announce(env.ep().manage(_log_root));
 		env.parent().announce(env.ep().manage(_terminal_root));
+
+		if (_config.node().attribute_value("forward", false))
+			_forward.construct(_env);
 	}
 };
 
