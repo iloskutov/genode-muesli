@@ -3,18 +3,20 @@
  * \author Ivan Loskutov
  * \date   2026-10-24
  *
- * Serves LOG sessions: every line goes, prefixed with the client's label, into
- * a ring of the recent log. Serves read-only Terminal sessions: a reader
- * gets the ring from its oldest byte on, then new lines as they come
- * (read_avail signals). Has no dependencies but core's services, so every
- * component can route its LOG here.
+ * Serves LOG sessions: every line goes, prefixed with the time since boot
+ * and the client's label, into a ring of the recent log. Serves read-only
+ * Terminal sessions: a reader gets the ring from its oldest byte on, then
+ * new lines as they come (read_avail signals). Has no dependencies but
+ * core's services, so every component can route its LOG here.
  *
- *   config | uart: no | size: 256K
+ *   config | uart: no | size: 256K | timestamps: yes
  *
- *   uart  also write lines to the component's own LOG: "yes" every line,
- *         "errors" only the lines of 'Genode::error'. The client then waits
- *         for the UART, so "yes" is for a system that may hang or reset.
- *   size  size of the ring, at least 4K. It comes from the component's RAM quota.
+ *   uart        also write lines to the component's own LOG: "yes" every line,
+ *               "errors" only the lines of 'Genode::error'. The client then waits
+ *               for the UART, so "yes" is for a system that may hang or reset.
+ *   size        size of the ring, at least 4K. It comes from the component's RAM quota.
+ *   timestamps  start each line with the seconds since boot, e.g.
+ *               "[   12.345678] ", from the CPU's counter (arm64 only)
  */
 
 /*
@@ -30,6 +32,7 @@
 #include <log_session/log_session.h>
 #include <root/component.h>
 #include <terminal_session/terminal_session.h>
+#include <util/formatted_output.h>
 
 namespace Log_ring {
 
@@ -124,6 +127,29 @@ struct Log_ring::Main
 		return false;
 	}
 
+	bool const _timestamps = _config.node().attribute_value("timestamps", true);
+
+	/* seconds since boot, from the counter of the CPU, as "[   12.345678] " */
+	static String<24> _timestamp()
+	{
+#if defined(__aarch64__)
+		uint64_t ticks, hz;
+		asm volatile ("isb; mrs %0, cntvct_el0" : "=r"(ticks));
+		asm volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
+		if (hz) {
+			uint64_t const s  = ticks / hz;
+			uint64_t const us = (ticks % hz) * 1000000 / hz;
+
+			char digits[7] { };
+			for (int i = 5, v = int(us); i >= 0; i--, v /= 10)
+				digits[i] = char('0' + v % 10);
+
+			return String<24>("[", Right_aligned(5, s), ".", Cstring(digits), "] ");
+		}
+#endif
+		return String<24>();
+	}
+
 	size_t const _size = max(size_t(_config.node().attribute_value("size",
 	                                Number_of_bytes(256*1024))), size_t(4096));
 
@@ -146,7 +172,8 @@ struct Log_ring::Main
 		bool const newline = text[len - 1] == '\n';
 		if (newline) len--;
 
-		String<160> const prefix("[", label, "] ");
+		String<24>  const time   = _timestamps ? _timestamp() : String<24>();
+		String<184> const prefix(time, "[", label, "] ");
 		_history.put(prefix.string(), prefix.length() - 1);
 		_history.put(text, len);
 		_history.put("\n", 1);
