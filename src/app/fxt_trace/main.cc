@@ -27,6 +27,7 @@
  *   config | period_ms: 100 | buffer: 64K | trace_ram: 32M | arg_buffer: 128K
  *          | processes: | max_size: 256M | keep: 5 | threads: yes
  *          | events: yes | cpufreq: no | sched: no
+ *          | flight: 0 | dump: 0
  *     + vfs | + fs
  *
  * 'processes' is a comma-separated list of components, each by its name
@@ -34,8 +35,15 @@
  * An entry selects the components whose session label contains its
  * elements in a row, and their children.
  *
- * The file is complete when it reaches 'max_size' (the phone writes about
- * 1.2 MB/s, 256M last 3.5 minutes), then tracing stops;
+ * With 'flight: <size>' (e.g. 32M), fxt_trace is a flight recorder: it
+ * keeps the output of the last periods in RAM, up to 'size', and writes
+ * nothing until 'dump' changes in its config. Then it writes them as a
+ * new file, names of all processes and threads first, 1 MiB per period,
+ * and records on meanwhile; the chunks not yet written stay in the RAM.
+ * The heap needs RAM for 'size' beyond the other needs.
+ *
+ * Otherwise the file is complete when it reaches 'max_size' (the phone
+ * writes about 1.2 MB/s, 256M last 3.5 minutes), then tracing stops;
  * <n> is one more than the highest number in /trace, and only the 'keep'
  * newest files remain. Open it in Perfetto (ui.perfetto.dev).
  *
@@ -62,6 +70,7 @@
 #include <rom_session/connection.h>
 #include <timer_session/connection.h>
 #include <trace_session/connection.h>
+#include <util/fifo.h>
 #include <util/list.h>
 
 /* context switches of base-hw's kernel, see target.mk */
@@ -95,6 +104,8 @@ struct Fxt_trace::Main
 	unsigned const _keep       = max(_node.attribute_value("keep", 5u), 1u);
 	bool     const _threads    = _node.attribute_value("threads", true);
 	bool     const _events     = _node.attribute_value("events",  true);
+	size_t   const _flight     = _node.attribute_value("flight",     Number_of_bytes(0));
+	unsigned       _dump       = _node.attribute_value("dump", 0u);
 	using Processes = String<512>;
 	Processes const _selection = _node.attribute_value("processes", Processes());
 
@@ -170,7 +181,9 @@ struct Fxt_trace::Main
 	 */
 	static Path _file_path(unsigned n) { return Path("/trace/", n, ".fxt"); }
 
-	Path const _file = [&] {
+	/* removes the oldest files, so that the new one is the 'keep'th */
+	Path _next_file()
+	{
 		_root.create_sub_directory("/trace", _ts);
 
 		enum { MAX_FILES = 64 };
@@ -191,7 +204,10 @@ struct Fxt_trace::Main
 			_root.unlink(_file_path(numbers[first]));
 			log("removed ", _file_path(numbers[first]));
 		}
-		return _file_path(count ? numbers[count - 1] + 1 : 1); } ();
+		return _file_path(count ? numbers[count - 1] + 1 : 1);
+	}
+
+	Path _file = _flight ? Path() : _next_file();
 
 	/*
 	 * Output, written to the file every period
@@ -201,19 +217,82 @@ struct Fxt_trace::Main
 	size_t _out_len = 0;
 	size_t _written = 0;
 	bool   _done    = false;
+	bool   _dumping = false;   /* writing a flight-recorder file */
+
+	void _append(char const *src, size_t len)
+	{
+		try {
+			Append_file file { _root, _file, _ts };
+			if (file.append(src, len) != Append_file::Append_result::OK)
+				warning("write to ", _file, " failed");
+		}
+		catch (...) { warning("cannot open ", _file); }
+		_written += len;
+	}
 
 	void _flush()
 	{
 		if (!_out_len)
 			return;
-		try {
-			Append_file file { _root, _file, _ts };
-			if (file.append(_out, _out_len) != Append_file::Append_result::OK)
-				warning("write to ", _file, " failed");
-		}
-		catch (...) { warning("cannot open ", _file); }
-		_written += _out_len;
+		if (_flight && !_dumping)
+			_keep_chunk(_out, _out_len);
+		else
+			_append(_out, _out_len);
 		_out_len = 0;
+	}
+
+	/*
+	 * Flight recorder: the output of the periods in RAM, oldest first
+	 */
+	struct Chunk
+	{
+		size_t   const len;
+		uint64_t const time;   /* ticks when it was kept */
+		Chunk         *next = nullptr;
+
+		char *data() { return (char *)(this + 1); }
+
+		Chunk(size_t len, uint64_t time) : len(len), time(time) { }
+	};
+
+	/*
+	 * Oldest first. A dump writes from '_cursor' up to '_dump_last', so
+	 * only the chunks before '_cursor' may be dropped meanwhile.
+	 */
+	Chunk *_head = nullptr, *_tail = nullptr;
+	Chunk *_cursor = nullptr, *_dump_last = nullptr;
+	size_t _chunks_size = 0;
+	size_t _chunks_lost = 0;   /* bytes, while a dump holds the RAM */
+
+	void _drop_oldest_chunk()
+	{
+		Chunk &c = *_head;
+		_head = c.next;
+		if (!_head) _tail = nullptr;
+		_chunks_size -= c.len;
+		_heap.free(&c, sizeof(Chunk) + c.len);
+	}
+
+	void _keep_chunk(char const *src, size_t len)
+	{
+		while (_head && _head != _cursor && _chunks_size + len > _flight)
+			_drop_oldest_chunk();
+
+		if (_chunks_size + len > _flight) {
+			_chunks_lost += len;
+			return;
+		}
+
+		_heap.try_alloc(sizeof(Chunk) + len).with_result(
+			[&] (Allocator::Allocation &a) {
+				a.deallocate = false;
+				Chunk &c = *construct_at<Chunk>(a.ptr, len, Fxt::ticks());
+				memcpy(c.data(), src, len);
+				if (_tail) _tail->next = &c; else _head = &c;
+				_tail = &c;
+				_chunks_size += len; },
+			[&] (Alloc_error) {
+				warning("flight recorder: out of RAM, dropped ", len, " bytes"); });
 	}
 
 	/* writer for a record of up to 'size' bytes */
@@ -612,6 +691,14 @@ struct Fxt_trace::Main
 		return UNKNOWN_THREAD_KOID;
 	}
 
+	/* name the thread "unknown" again, in a flight-recorder file */
+	void _name_unknown()
+	{
+		if (_unknown_named)
+			_kernel_object(UNKNOWN_THREAD_KOID, "unknown", true,
+			               _process(Label("unknown")).koid);
+	}
+
 	uint64_t _sched_koid(unsigned cpu, uint16_t id, bool &idle)
 	{
 		idle = (id == Cpu_control::Sched_trace::ID_IDLE);
@@ -705,7 +792,111 @@ struct Fxt_trace::Main
 	}
 
 	void _copy_sched() { }
+	void _name_unknown() { }
 #endif
+
+	/*
+	 * Threads that vanished, named again in a flight-recorder file as long
+	 * as the RAM may hold their records
+	 */
+	struct Retired : Fifo<Retired>::Element
+	{
+		uint64_t           const koid, process_koid, time;
+		Trace::Thread_name const name;
+
+		Retired(uint64_t koid, uint64_t process_koid, uint64_t time,
+		        Trace::Thread_name const &name)
+		: koid(koid), process_koid(process_koid), time(time), name(name) { }
+	};
+
+	Fifo<Retired> _retired { };
+
+	void _prune_retired()
+	{
+		uint64_t const oldest = _head ? _head->time : ~0ULL;
+
+		for (bool done = false; !done; ) {
+			done = true;
+			_retired.head([&] (Retired const &r) { done = (r.time >= oldest); });
+			if (!done)
+				_retired.dequeue([&] (Retired &r) { destroy(_heap, &r); });
+		}
+	}
+
+	uint64_t _dump_ms = 0;            /* time the file covers */
+	size_t   _dump_written_before = 0;
+
+	void _start_dump()
+	{
+		if (_cursor) {
+			warning("flight recorder: still writing ", _file, ", no new file");
+			return;
+		}
+		_flush();   /* into the RAM */
+		if (!_head)
+			return;
+
+		_dump_ms = (_tail->time - _head->time) / (Fxt::ticks_per_second() / 1000)
+		         + _period_ms;
+
+		/* the chunks up to now, new ones go to the RAM meanwhile */
+		_cursor    = _head;
+		_dump_last = _tail;
+
+		_file    = _next_file();
+		_dumping = true;
+		_dump_written_before = _written;
+
+		Fxt::Writer w = _writer(24);
+		w.magic();
+		w.init(Fxt::ticks_per_second());
+		_commit(w);
+		_kernel_object(CPUS_KOID, "CPUs", false, 0);
+		for (Process *p = _processes.first(); p; p = p->next())
+			_kernel_object(p->koid, p->label.string(), false, 0);
+		for (Thread *t = _threads_list.first(); t; t = t->next())
+			_kernel_object(t->koid, t->name.string(), true, t->process.koid);
+		_retired.for_each([&] (Retired const &r) {
+			_kernel_object(r.koid, r.name.string(), true, r.process_koid); });
+		_name_unknown();
+		_flush();
+		_dumping = false;
+
+		_continue_dump();
+	}
+
+	/*
+	 * Write up to 1 MiB of the dump, a period's share: on the phone about
+	 * half a period, so that the next period finds it done
+	 */
+	void _continue_dump()
+	{
+		size_t step = 0;
+		while (_cursor && step < 1024*1024) {
+			_append(_cursor->data(), _cursor->len);
+			step += _cursor->len;
+			_cursor = (_cursor == _dump_last) ? nullptr : _cursor->next;
+			if (!_cursor)
+				log("flight recorder: ", _file, " (", (_written - _dump_written_before) / 1024,
+				    " KiB, the last ", _dump_ms, " ms)");
+		}
+	}
+
+	Signal_handler<Main> _config_handler { _env.ep(), *this, &Main::_handle_config };
+
+	void _handle_config()
+	{
+		_config.update();
+		unsigned const dump = _config.node().attribute_value("dump", 0u);
+		if (dump == _dump)
+			return;
+		_dump = dump;
+
+		if (_flight)
+			_start_dump();
+		else
+			warning("'dump' needs a flight recorder ('flight')");
+	}
 
 	void _remove_vanished()
 	{
@@ -714,6 +905,9 @@ struct Fxt_trace::Main
 			next = t->next();
 			if (t->seen && !t->dead)
 				continue;
+			if (_flight)
+				_retired.enqueue(*new (_heap)
+					Retired(t->koid, t->process.koid, Fxt::ticks(), t->name));
 			if (t->buffer) {
 				t->buffer = nullptr;
 				t->ds.destruct();
@@ -753,7 +947,16 @@ struct Fxt_trace::Main
 		_write_counters();
 		_write_cpufreq();
 		_remove_vanished();
+		_continue_dump();
 		_flush();
+		if (_flight)
+			_prune_retired();
+
+		if (_chunks_lost) {
+			warning("flight recorder: no RAM while writing ", _file, ", lost ",
+			        _chunks_lost / 1024, " KiB");
+			_chunks_lost = 0;
+		}
 
 		/* the losses, at most every 10 s */
 		if (_lost && (_periods_since_lost_log += 1)*_period_ms >= 10000) {
@@ -768,7 +971,7 @@ struct Fxt_trace::Main
 			_sched_lost = 0;
 		}
 
-		if (_written >= _max_size) {
+		if (!_flight && _written >= _max_size) {
 			_timer.trigger_periodic(0);
 			_stop();
 		}
@@ -792,15 +995,26 @@ struct Fxt_trace::Main
 
 		_init_sched();
 
-		Fxt::Writer w = _writer(24);
-		w.magic();
-		w.init(Fxt::ticks_per_second());
-		_commit(w);
+		/* a flight-recorder file gets its header at the dump */
+		if (!_flight) {
+			Fxt::Writer w = _writer(24);
+			w.magic();
+			w.init(Fxt::ticks_per_second());
+			_commit(w);
+		}
 		_kernel_object(CPUS_KOID, "CPUs", false, 0);
 
-		log("trace of ", _selection.length() > 1 ? _selection.string() : "all processes",
-		    _sched ? " with context switches" : "", " in ", _file,
-		    ", every ", _period_ms, " ms");
+		if (_flight)
+			log("flight recorder of ", _selection.length() > 1 ? _selection.string()
+			                                                   : "all processes",
+			    _sched ? " with context switches" : "", ", the last ",
+			    _flight / 1024, " KiB in RAM, every ", _period_ms, " ms");
+		else
+			log("trace of ", _selection.length() > 1 ? _selection.string() : "all processes",
+			    _sched ? " with context switches" : "", " in ", _file,
+			    ", every ", _period_ms, " ms");
+
+		_config.sigh(_config_handler);
 
 		_timer.sigh(_period_handler);
 		_timer.trigger_periodic(1000*_period_ms);

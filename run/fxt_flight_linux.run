@@ -1,0 +1,90 @@
+#
+# fxt_trace as flight recorder on Linux
+#
+# fxt_trace traces dummy_a and the timer (fxt_trace.inc) into 4 KiB of RAM
+# ('flight'), which the dummy fills several times over. Its config comes
+# from 'dynamic_rom': after 2.5 s 'dump: 1' writes /trace/1.fxt, after
+# another second 'dump: 2' writes /trace/2.fxt. The test checks both files
+# with tool/fxt_check (names first, the RPCs of dummy_a, an end may lack
+# its begin) and that neither holds more than the RAM and the names.
+#
+#   make run/fxt_flight_linux KERNEL=linux BOARD=linux
+#
+
+assert {[have_spec linux]}
+
+build { core init timer lib/ld lib/vfs server/lx_fs server/dynamic_rom
+        app/fxt_trace trace/policy/fxt app/dummy }
+
+create_boot_directory
+
+source [genode_dir]/repos/muesli/run/fxt_trace.inc
+
+proc flight_config { dump } {
+	return "      | + config | period_ms: 100 | processes: dummy_a, init -> timer
+      |          | trace_ram: 4M | flight: 4K | dump: $dump
+      |   + vfs | + fs
+" }
+
+install_config [string cat {
+config
++ parent-provides
+  + service ROM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+  + service TRACE
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start lx_fs | ld: no | ram: 4M
+  + provides | + service File_system
+  + config
+    + default-policy | root: /fs | writeable: yes
+  + route | + any-service | + parent
+
++ start dynamic_rom | ram: 4M
+  + provides | + service ROM
+  + config
+    + rom fxt_trace.config
+      + inline
+} [flight_config 0] {      + sleep | milliseconds: 2500
+      + inline
+} [flight_config 1] {      + sleep | milliseconds: 1000
+      + inline
+} [flight_config 2] {      + sleep | milliseconds: 100000
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+
++ start fxt_trace | caps: 200 | ram: 24M
+  + route
+    + service ROM | label: config | + child dynamic_rom | label: fxt_trace.config
+    + service TRACE       | + parent | label:
+    + service File_system | + child lx_fs
+    + service Timer       | + child timer
+    + any-service         | + parent
+} [fxt_dummy dummy_a] {-
+}]
+
+build_boot_image [build_artifacts]
+
+exec rm -rf [run_dir]/genode/fs
+exec mkdir -p [run_dir]/genode/fs
+
+run_genode_until {flight recorder: /trace/2.fxt} 30
+
+foreach n { 1 2 } {
+	set file [run_dir]/genode/fs/trace/$n.fxt
+	fxt_check $file "init -> dummy_a"
+	if {[file size $file] > 4096 + 2048} {
+		puts stderr "Error: $file holds more than the RAM of the flight recorder"
+		exit 1 }
+}
+
+puts "Test succeeded"
