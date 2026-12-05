@@ -13,6 +13,7 @@ gui:          mueslios
 event_filter: mueslios
 font:         mueslios
 report:       mueslios
+option:       fxt_trace
 
 # boot modules built from this tree; loeffeli is the shell's /bin/lf,
 # chacheli the headless manager, uplinks the router's config
@@ -21,6 +22,10 @@ build: app/loeffeli app/chacheli app/uplinks
 # the system log: log_ring as the report subsystem's 'log' (report:
 # mueslios), log_store writes it to the store (option muesli)
 build: server/log_ring app/log_store
+
+# tracing for Perfetto: fxt_trace with its trace policy (option
+# fxt_trace, lf trace on|off)
+build: app/fxt_trace trace/policy/fxt
 
 # drivers of the board option
 build: driver/platform/gs201 driver/pin/gs201 server/system_rtc

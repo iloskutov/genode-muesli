@@ -1,0 +1,18 @@
+option
+
++ child fxt_trace | binary: fxt_trace | ram: 48M | caps: 1500
+  . a trace of the system for Perfetto (lf trace on|off): the RPCs and
+  . signals of every thread (trace policy 'fxt'), the load of each CPU,
+  . component and thread, and the frequency and temperature of each
+  . cluster (gs201_platform), in /trace/<n>.fxt of the store, the 5
+  . newest; it ends at 'lf trace off' or at 256 MiB. Each traced thread
+  . costs its trace buffer (64K) and caps of the TRACE session
+  + config | cpufreq: yes
+    + vfs | + fs
+  + connect
+    + trace          | + parent | label: global
+    + rom cpufreq    | + child report | label: platform/cpufreq
+    + fs             | + child store.fs
+    + rom vfs.lib.so | + parent | label: vfs.lib.so
+    + rom            | + parent
+-
