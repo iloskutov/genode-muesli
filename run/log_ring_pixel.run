@@ -13,6 +13,9 @@
 
 assert {[have_board google_pixel7]}
 
+# no platform driver restarts the watchdog: bootstrap stops it
+set ::env(WATCHDOG) off
+
 set uart [expr {[info exists ::env(UART)] ? $::env(UART) : "no"}]
 
 build { core init lib/ld server/log_ring test/log test/log_ring }
