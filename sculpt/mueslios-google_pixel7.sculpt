@@ -18,7 +18,7 @@ font:         mueslios
 build: app/loeffeli app/chacheli app/uplinks
 
 # drivers of the board option
-build: driver/platform/gs201 driver/pin/gs201 driver/rtc/dummy
+build: driver/platform/gs201 driver/pin/gs201 server/system_rtc
 build: driver/framebuffer/exynos driver/touch/ft3658 driver/keys/gs201
 build: driver/gpu/panthor
 

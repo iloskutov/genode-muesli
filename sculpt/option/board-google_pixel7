@@ -264,9 +264,14 @@ option
     + report           | + child report
     + rom              | + parent
 
-+ child rtc | binary: dummy_rtc | ram: 1M | caps: 100 | priority: driver
-  . the wall clock of the apps, a fixed start time as on Qemu
++ child rtc | binary: system_rtc | ram: 1M | caps: 100 | priority: driver
+  . the wall clock of the apps: the PMIC's RTC of the platform driver,
+  . which is read-only, interpolated with the timer; the report set_rtc of
+  . Chacheli sets the time (for a manual time and NITZ, not reported yet)
   + provides | + rtc
-  + config | year: 2026 | month: 11 | day: 20 | hour: 12 | minute: 0 | second: 0
-  + connect | + rom | + parent
+  + config | allow_setting_rtc: yes
+  + connect
+    + rtc         | + child platform
+    + rom set_rtc | + child report | label: chacheli/set_rtc
+    + rom         | + parent
 -
