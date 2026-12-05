@@ -33,9 +33,12 @@ struct Log_ring::Ring
 	Ring &operator = (Ring const &) = delete;
 
 	/**
-	 * \param size  size of 'data', must not be 0
+	 * \param size   size of 'data', must not be 0
+	 * \param total  bytes ever written, for 'data' that already holds a
+	 *               history (e.g. memory that outlived a reset)
 	 */
-	Ring(char *data, unsigned long size) : _data(data), _size(size) { }
+	Ring(char *data, unsigned long size, unsigned long long total = 0)
+	: _data(data), _size(size), _total(total) { }
 
 	void put(char const *src, unsigned long len)
 	{

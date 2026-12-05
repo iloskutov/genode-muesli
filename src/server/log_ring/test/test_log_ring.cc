@@ -50,6 +50,25 @@ int main()
 		CHECK(r.read(c, buf, 4) == 2 && std::memcmp(buf, "gh", 2) == 0);
 	}
 
+	/* resume: a ring over memory that outlived a reset continues its history */
+	{
+		Ring before { data, sizeof(data) };
+		before.put("0123456789", 10);
+		before.put("abcdefghij", 10);   /* 20 bytes, "0123" lost */
+
+		Ring after { data, sizeof(data), 20 };
+		Ring::Cursor c = after.oldest();
+		char buf[32] { };
+		CHECK(after.avail(c) == 16);
+		CHECK(after.read(c, buf, sizeof(buf)) == 16);
+		CHECK(std::memcmp(buf, "456789abcdefghij", 16) == 0);
+
+		Ring short_one { data, sizeof(data), 4 };   /* fewer bytes than the ring */
+		Ring::Cursor s = short_one.oldest();
+		CHECK(short_one.read(s, buf, sizeof(buf)) == 4);
+		CHECK(std::memcmp(buf, data, 4) == 0);
+	}
+
 	/* newest: a follower that wants only new data */
 	{
 		Ring r { data, sizeof(data) };

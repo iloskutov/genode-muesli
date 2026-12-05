@@ -6,10 +6,13 @@
  * Serves LOG sessions: every line goes, prefixed with the time since boot
  * and the client's label, into a ring of the recent log. Serves read-only
  * Terminal sessions: a reader gets the ring from its oldest byte on, then
- * new lines as they come (read_avail signals). Has no dependencies but
+ * new lines as they come (read_avail signals). A Terminal session whose
+ * label ends with "previous" gets the ring of the previous boot instead
+ * (see 'persistent'), which does not change. Has no dependencies but
  * core's services, so every component can route its LOG here.
  *
  *   config | uart: no | size: 256K | timestamps: yes | forward: no
+ *     + persistent | base: 0xfd5ff000 | size: 2M
  *
  *   uart        also write lines to the component's own LOG: "yes" every line,
  *               "errors" only the lines of 'Genode::error'. The client then waits
@@ -19,12 +22,17 @@
  *               "[   12.345678] ", from the CPU's counter (arm64 only)
  *   forward     also write every line to a Terminal session, e.g. the file
  *               of Sculpt's log (log_terminal)
+ *   persistent  keep the ring in memory that outlives a reset (IO_MEM, e.g.
+ *               the ramoops memory of the Pixel 7) in place of 'size': the
+ *               ring that a previous boot left there is served to the
+ *               "previous" readers, the ring then starts anew
  */
 
 /*
  * SPDX-License-Identifier: MIT
  */
 
+#include <base/attached_io_mem_dataspace.h>
 #include <base/attached_ram_dataspace.h>
 #include <base/attached_rom_dataspace.h>
 #include <base/component.h>
@@ -152,14 +160,126 @@ struct Log_ring::Main
 		return String<24>();
 	}
 
-	size_t const _size = max(size_t(_config.node().attribute_value("size",
-	                                Number_of_bytes(256*1024))), size_t(4096));
-
 	Sliced_heap _sliced_heap { _env.ram(), _env.rm() };
 
-	Attached_ram_dataspace _ring { _env.ram(), _env.rm(), _size };
+	/*
+	 * Ring in memory that outlives a reset: a header, then the ring
+	 */
+	struct Header
+	{
+		static constexpr uint64_t MAGIC = 0x474e4952474f4c4d;   /* "MLOGRING" */
 
-	History _history { _ring.local_addr<char>(), _size };
+		uint64_t magic, size, total, check;
+
+		static uint64_t checksum(uint64_t size, uint64_t total) {
+			return MAGIC ^ size ^ total ^ 0x5a5a5a5a5a5a5a5aULL; }
+
+		bool valid(uint64_t expected_size) const {
+			return magic == MAGIC && size == expected_size
+			    && check == checksum(size, total); }
+	};
+
+	struct Persistent
+	{
+		Attached_io_mem_dataspace ds;
+
+		size_t const size;   /* of the ring, behind the header */
+
+		Header volatile &header() { return *ds.local_addr<Header volatile>(); }
+		char *ring() { return ds.local_addr<char>() + sizeof(Header); }
+
+		Persistent(Env &env, addr_t base, size_t region_size)
+		:
+			ds(env, base, region_size, false), size(region_size - sizeof(Header))
+		{ }
+	};
+
+	Constructible<Persistent> _persistent { };
+
+	void _with_persistent_config(auto const &fn) const
+	{
+		_config.node().with_optional_sub_node("persistent", [&] (Node const &node) {
+			addr_t const base = node.attribute_value("base", addr_t(0));
+			size_t const size = node.attribute_value("size", Number_of_bytes(0));
+			if (base && size > sizeof(Header) + 4096)
+				fn(base, size);
+			else
+				warning("persistent: needs 'base' and a 'size' of at least 8K");
+		});
+	}
+
+	size_t const _size = [&] {
+		size_t size = max(size_t(_config.node().attribute_value("size",
+		                         Number_of_bytes(256*1024))), size_t(4096));
+		_with_persistent_config([&] (addr_t base, size_t region_size) {
+			_persistent.construct(_env, base, region_size);
+			size = _persistent->size; });
+		return size; } ();
+
+	Constructible<Attached_ram_dataspace> _ram_ring { };
+
+	char *_ring_data()
+	{
+		if (_persistent.constructed())
+			return _persistent->ring();
+
+		_ram_ring.construct(_env.ram(), _env.rm(), _size);
+		return _ram_ring->local_addr<char>();
+	}
+
+	History _history { _ring_data(), _size };
+
+	/*
+	 * Copy of the ring the previous boot left in the persistent memory
+	 */
+	Constructible<Attached_ram_dataspace> _previous_ram { };
+	Constructible<History>                _previous     { };
+
+	char _empty[1] { };
+	History _no_previous { _empty, sizeof(_empty) };
+
+	History const &_previous_history() const {
+		return _previous.constructed() ? *_previous : _no_previous; }
+
+	void _take_previous()
+	{
+		if (!_persistent.constructed())
+			return;
+
+		Header volatile &h = _persistent->header();
+		Header const old { h.magic, h.size, h.total, h.check };
+
+		if (old.valid(_persistent->size) && old.total) {
+
+			History const left { _persistent->ring(), _persistent->size, old.total };
+			History::Cursor c = left.oldest();
+			size_t const len = left.avail(c);
+
+			_previous_ram.construct(_env.ram(), _env.rm(), len);
+			char * const dst = _previous_ram->local_addr<char>();
+			left.read(c, dst, len);
+			_previous.construct(dst, len, len);
+
+			log("previous boot: ", len, " bytes of its log kept");
+		}
+
+		h.magic = 0;
+		_store_total();
+	}
+
+	/* after each line, so that the ring outlives a reset */
+	void _store_total()
+	{
+		if (!_persistent.constructed())
+			return;
+
+		Header volatile &h = _persistent->header();
+		uint64_t const total = _history._total;
+		h.size  = _persistent->size;
+		h.total = total;
+		h.check = Header::checksum(_persistent->size, total);
+		h.magic = Header::MAGIC;
+	}
 
 	Constructible<Terminal::Connection> _forward { };
 
@@ -193,6 +313,7 @@ struct Log_ring::Main
 		_history.put(prefix.string(), prefix.length() - 1);
 		_history.put(text, len);
 		_history.put("\n", 1);
+		_store_total();
 
 		if (_forward.constructed()) {
 			_write_forward(prefix.string(), prefix.length() - 1);
@@ -248,11 +369,17 @@ struct Log_ring::Main
 		Env  &_env;
 		Main &_main;
 
-		Create_result _create_session(char const *) override
+		Create_result _create_session(char const *args) override
 		{
+			bool const previous =
+				(session_label_from_args(args).last_element() == "previous");
+
+			History const &history = previous ? _main._previous_history()
+			                                  : _main._history;
+
 			for (Terminal_component *&slot : _main._readers) {
 				if (slot) continue;
-				slot = new (md_alloc()) Terminal_component(_env, _main._history);
+				slot = new (md_alloc()) Terminal_component(_env, history);
 				return *slot;
 			}
 			error("too many readers");
@@ -278,6 +405,8 @@ struct Log_ring::Main
 
 	Main(Env &env) : _env(env)
 	{
+		_take_previous();
+
 		env.parent().announce(env.ep().manage(_log_root));
 		env.parent().announce(env.ep().manage(_terminal_root));
 
