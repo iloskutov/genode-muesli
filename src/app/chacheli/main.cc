@@ -152,6 +152,8 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 
 	Storage::Name _adopted_storage();
 
+	void _fit_deploy();
+
 	/* "ram", or the partition of a predecessor whose 'P.fs' still runs */
 	Storage::Name const _adopted { _adopted_storage() };
 
@@ -586,6 +588,68 @@ Chacheli::Storage::Name Chacheli::Main::_adopted_storage()
 
 
 /**
+ * Fit the deploy that 'prepare' restored from the storage to the image
+ *
+ * config/<VERSION>/ is the same for the image and its dev image
+ * (SCULPT=mueslios_dev), so the saved deploy may be the other's: the
+ * required options of the image's deploy (/model/orig/deploy) are added if
+ * missing, options the image does not have (no /model/option/<name>) are
+ * removed, as a required one of them stalls the runtime.
+ */
+void Chacheli::Main::_fit_deploy()
+{
+	using Option = String<64>;
+	using Names  = String<512>;
+
+	auto for_each_option = [&] (char const *path, auto const &fn) {
+		try {
+			File_content const content { _heap, _vfs._root, path,
+			                             File_content::Limit { 256*1024 } };
+			content.node([&] (Node const &deploy) {
+				deploy.for_each_sub_node("option", [&] (Node const &option) {
+					fn(option.attribute_value("name", Option()),
+					   option.attribute_value("required", false)); }); });
+		}
+		catch (...) { }
+	};
+
+	auto in_deploy = [&] (Option const &name) {
+		bool found = false;
+		for_each_option("/model/deploy", [&] (Option const &n, bool) {
+			if (n == name) found = true; });
+		return found;
+	};
+
+	Names added { }, removed { };
+
+	for_each_option("/model/orig/deploy", [&] (Option const &name, bool required) {
+		if (!required || in_deploy(name))
+			return;
+		_vfs.edit("/model/deploy", [&] (Hid_edit &edit) {
+			edit.append("deploy", [&] (Generator &g) {
+				g.node("option", [&] {
+					g.attribute("name", name);
+					g.attribute("required", "yes"); }); }); });
+		added = Names(added, " ", name);
+	});
+
+	/* the deploy is read before, edited only after each removal */
+	for_each_option("/model/deploy", [&] (Option const &name, bool) {
+		if (_vfs._root.file_exists(Sculpt::Path("/model/option/", name)))
+			return;
+		_vfs.edit("/model/deploy", [&] (Hid_edit &edit) {
+			edit.remove({ "deploy | : option ", name }); });
+		removed = Names(removed, " ", name);
+	});
+
+	if (added.length() > 1 || removed.length() > 1)
+		log("storage: the saved deploy fitted to the image, options added:",
+		    added.length() > 1 ? added : Names(" -"), ", removed:",
+		    removed.length() > 1 ? removed : Names(" -"));
+}
+
+
+/**
  * Highest version of a format, prepare, fs_tool or depot_remove child in
  * the option and the state report
  *
@@ -782,6 +846,7 @@ void Chacheli::Main::_update_use(Node const &state, bool tick)
 	if (prepare.exists && prepare.exited
 	 && prepare.version == Sculpt::Child_exit_state::Version(job.version)) {
 		_managed.prepare_done();
+		_fit_deploy();
 		_end_use(true);
 		return;
 	}

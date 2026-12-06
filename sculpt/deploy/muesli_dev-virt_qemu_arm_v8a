@@ -1,0 +1,9 @@
+deploy
++ option board      | required: yes
++ option muesli     | required: yes
++ option muesli_gui | required: yes
++ option managed    | required: yes
++ option apps
++ option adb_tcp
++ option screen_dev | required: yes
+-

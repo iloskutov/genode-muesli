@@ -1,0 +1,25 @@
+option
+
++ child screen_dev | binary: screen_dev | ram: 64M | caps: 300
+  . a developer's tool of the dev image only (SCULPT=mueslios_dev):
+  . screenshots and input like the user's for testing on the device; it
+  . sees the PIN pad and can unlock. Requests in /model/child/screen_dev
+  . (lf screen shot, lf input, lf lock unlock), the answer in the report
+  . screen_dev/state, the shot in
+  . /screen_dev/shot.png of the used store (/data for lf). A capture
+  . client of the GUI server of its own (the screen's size: 10M of its
+  . RAM on the Pixel), events to the GUI server like the touchscreen's
+  . driver
+  + config
+    + libc
+    + vfs | + fs
+  + connect
+    + capture        | + child gui
+    + event          | + child gui
+    + fs             | + child default_fs_rw
+    + rom request    | + child model  | label: child/screen_dev
+    + rom display    | + child report | label: lock/display
+    + report         | + child report
+    + rom vfs.lib.so | + parent | label: vfs.lib.so
+    + rom            | + parent
+-

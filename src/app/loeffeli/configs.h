@@ -58,7 +58,7 @@ namespace Loeffeli::Configs {
 	/* written by Chacheli, lf and the image, never saved */
 	static char const * const excluded_paths[] = {
 		"request", "install", "option/managed", "depot/version",
-		"README", "VERSION" };
+		"README", "VERSION", "child/screen_dev" };
 
 	/* 'managed: yes', but written for the user: saved */
 	static char const * const saved_managed[] = { "child/wifi" };

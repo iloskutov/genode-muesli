@@ -11,6 +11,10 @@
  *                                 beside the PIN of 'lf lock pin'), which
  *                                 the lock screen takes at once (the
  *                                 Settings app sets it there as well)
+ *   lf screen shot                the screen as PNG in
+ *                                 /data/screen_dev/shot.png, by
+ *                                 screen_dev of the dev image; black
+ *                                 while the panel is off
  *
  * While the panel is off, the GUI server shows black and sends no sync, so
  * apps that draw on sync stop drawing.
@@ -28,10 +32,11 @@
 
 /* local includes */
 #include <lock.h>
+#include <dev.h>
 
 namespace Loeffeli::Screen {
 
-	static constexpr char const *synopsis = "lf screen [timeout <seconds>|never]";
+	static constexpr char const *synopsis = "lf screen [timeout <seconds>|never|shot]";
 
 	static constexpr char const *option_path  = "/model/option/muesli_gui";
 	static constexpr char const *display_path = "/report/lock/display";
@@ -41,6 +46,7 @@ namespace Loeffeli::Screen {
 	int command(Args &);
 	int show();
 	int set_timeout(char const *);
+	int shot();
 
 	/* the 'idle_s' of the lock's config in the option, 0 if none */
 	static inline unsigned image_timeout_s()
@@ -75,7 +81,23 @@ inline int Loeffeli::Screen::command(Args &args)
 			return usage(synopsis);
 		return set_timeout(value);
 	}
+	if (strcmp(sub, "shot") == 0 && args.empty())
+		return shot();
+
 	return usage(synopsis);
+}
+
+
+inline int Loeffeli::Screen::shot()
+{
+	using Text = Genode::String<64>;
+	return Dev::request(3000, [&] (Genode::Generator &g) { g.node("shot", [&] { }); },
+		[&] (Node const &state) {
+			printf("/data%s: %ux%u, display: %s\n",
+			       state.attribute_value("shot",    Text()).string(),
+			       state.attribute_value("width",   0u),
+			       state.attribute_value("height",  0u),
+			       state.attribute_value("display", Text()).string()); });
 }
 
 

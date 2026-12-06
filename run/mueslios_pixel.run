@@ -20,10 +20,14 @@
 #   export ADB_LIBUSB=0
 #   adb -s G-genode shell lf status
 #
+# SCULPT=mueslios_dev in the environment builds the dev image
+# (run/mueslios_dev.inc): the same with screen_dev for screenshots and
+# input like the user's (lf screen shot, lf input, lf lock unlock).
+#
 
 assert {[have_board google_pixel7]}
 
-set ::env(SCULPT) mueslios
+source [genode_dir]/repos/muesli/run/mueslios_dev.inc
 
 #
 # Recipes of the shell (repos/ports) and of pkgs that Sculpt's depot index

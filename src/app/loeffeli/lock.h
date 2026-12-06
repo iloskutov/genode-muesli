@@ -13,6 +13,11 @@
  *                         'lf screen'), which the lock screen
  *                         reads as ROM 'pin' (option muesli_gui,
  *                         'pin_rom: yes') and takes at once
+ *   lf lock unlock        dev image only (SCULPT=mueslios_dev): reads the
+ *                         PIN as 'lf lock pin' does (once) and enters it
+ *                         on the PIN pad by screen_dev (the panel on, C,
+ *                         the digits, OK); 'unlocked', 'not locked', or
+ *                         an error if the lock screen stays locked
  *
  * The PIN is never an argument: a command line ends up in logs.
  *
@@ -30,18 +35,21 @@
 /* local includes */
 #include <request.h>
 #include <prompt.h>
+#include <dev.h>
 
 namespace Loeffeli::Lock {
 
-	static constexpr char const *synopsis = "lf lock [pin]";
+	static constexpr char const *synopsis = "lf lock [pin|unlock]";
 
-	static constexpr char const *pin_path = "/model/child/lock";
+	static constexpr char const *pin_path   = "/model/child/lock";
+	static constexpr char const *state_path = "/report/lock/state";
 
 	enum { MIN_DIGITS = 4, MAX_DIGITS = 8 };
 
 	int command(Args &);
 	int show();
 	int set_pin();
+	int unlock();
 
 	using Pin = Genode::String<MAX_DIGITS + 2>;
 
@@ -146,7 +154,46 @@ inline int Loeffeli::Lock::command(Args &args)
 			return usage(synopsis);
 		return set_pin();
 	}
+	if (strcmp(sub, "unlock") == 0) {
+		if (!args.empty())
+			return usage(synopsis);
+		return unlock();
+	}
 	return usage(synopsis);
+}
+
+
+inline int Loeffeli::Lock::unlock()
+{
+	auto locked = [] {
+		Buffer buffer { };
+		return read_file(state_path, buffer) && buffer.size()
+		    && Node(buffer.span()).attribute_value("locked", false); };
+
+	Pin pin { };
+	if (!read_pin(terminal(), "PIN: ", pin) || !valid(pin))
+		return failed("the PIN is 4 to 8 digits");
+
+	if (!locked()) {
+		printf("not locked\n");
+		return OK;
+	}
+
+	/* the panel on (2 s at most), C, the digits and OK of 120 ms each */
+	int const result = Dev::request(2000 + unsigned(pin.length() + 1)*120,
+		[&] (Genode::Generator &g) {
+			g.node("unlock", [&] { g.attribute("pin", pin); }); },
+		[&] (Node const &) { });
+	if (result != OK)
+		return result;
+
+	for (unsigned i = 0; i < 20 && locked(); i++)
+		usleep(100*1000);
+	if (locked())
+		return failed("still locked: a wrong PIN, or the pad is blocked");
+
+	printf("unlocked\n");
+	return OK;
 }
 
 

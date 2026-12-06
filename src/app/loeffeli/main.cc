@@ -33,6 +33,7 @@
 #include <phone_data.h>
 #include <lock.h>
 #include <screen.h>
+#include <input.h>
 #include <reboot.h>
 #include <apps.h>
 
@@ -84,11 +85,14 @@ namespace Loeffeli {
 		  "the wired network driver (on Qemu the second card): switch it\n      on or off, the uplink's IPv4 address",
 		  Network::command },
 		{ "lock", Lock::synopsis,
-		  "the PIN of the lock screen: whether it is the image's, set it",
+		  "the PIN of the lock screen: whether it is the image's, set it;\n      enter it on the PIN pad (dev image)",
 		  Lock::command },
 		{ "screen", Screen::synopsis,
-		  "the idle timeout that turns the panel off and locks: show it,\n      set it in seconds or 'never'",
+		  "the idle timeout that turns the panel off and locks: show it,\n      set it in seconds or 'never'; a screenshot (dev image)",
 		  Screen::command },
+		{ "input", Input::synopsis,
+		  "a tap, swipe, key or text like the user's (dev image)",
+		  Input::command },
 		{ "phone_data", Phone_data::synopsis,
 		  "the data of this phone (NV, IMEIs, ...) in the storage: what is\n      there, list; import it from the phone's partitions, check it",
 		  Phone_data::command },

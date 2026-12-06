@@ -31,6 +31,10 @@
 #   repos/muesli/tool/mueslios_depot fetch
 #   cd build/arm_v8a && make run/mueslios_qemu KERNEL=hw BOARD=virt_qemu_arm_v8a
 #
+# SCULPT=mueslios_dev builds the dev image (run/mueslios_dev.inc): the same
+# with screen_dev for screenshots and input like the user's; the check then
+# drives the PIN pad with it (dev_screen), the normal image's refuses it.
+#
 # The Genode archives are those released by Genode Labs: 'mueslios_depot
 # fetch' downloads them (once, and after a version of the tree changed),
 # with the core of the board built from the tree. The image builds init,
@@ -47,7 +51,7 @@
 assert {[have_spec arm_v8a]}
 assert {[have_include power_on/qemu]}
 
-set ::env(SCULPT) mueslios
+source [genode_dir]/repos/muesli/run/mueslios_dev.inc
 
 #
 # Recipes of the shell (repos/ports) and of pkgs that Sculpt's depot index

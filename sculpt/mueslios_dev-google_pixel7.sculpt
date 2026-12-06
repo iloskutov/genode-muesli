@@ -1,0 +1,11 @@
+# MüesliOS for testing on the device (SCULPT=mueslios_dev): the image of
+# mueslios-google_pixel7.sculpt and what follows, merged by the run script
+# (run/mueslios_dev.inc); this file's 'deploy:' replaces the base's.
+#
+# screen_dev takes screenshots and touches and types like the user, the
+# PIN pad included (lf screen shot, lf input, lf lock unlock): never in an
+# image for daily use.
+
+deploy: muesli_dev
+option: screen_dev
+build:  app/screen_dev lib/zlib
