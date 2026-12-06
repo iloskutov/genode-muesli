@@ -28,6 +28,7 @@ bool Cpu_times::sample(bool const end_window)
 				try {
 					s = new (_heap) Thread_sample(id, info);
 					_samples.insert(s);
+					_sample_tree.insert(*s);
 				}
 				catch (...) {
 					if (!_out_of_ram)
@@ -75,6 +76,7 @@ bool Cpu_times::sample(bool const end_window)
 			if (s->seen)
 				_trace->free(s->id);
 			_samples.remove(s);
+			_sample_tree.remove(*s);
 			destroy(_heap, s);
 			continue;
 		}

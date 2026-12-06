@@ -110,6 +110,7 @@ void Threads::update(Cpu_times const &times, Node const &config,
 			try {
 				e = new (_heap) Entry(s.id, _relative(s.label), s.name);
 				_entries.insert(e);
+				_entry_tree.insert(*e);
 			}
 			catch (...) {
 				if (!_out_of_ram)
@@ -137,6 +138,7 @@ void Threads::update(Cpu_times const &times, Node const &config,
 		next = e->next();
 		if (!e->seen) {
 			_entries.remove(e);
+			_entry_tree.remove(*e);
 			destroy(_heap, e);
 		}
 	}

@@ -15,6 +15,7 @@
 #include <base/node.h>
 #include <trace_session/connection.h>
 #include <cpu_control_session/connection.h>
+#include <util/avl_tree.h>
 #include <util/list.h>
 #include <util/reconstructible.h>
 
@@ -22,11 +23,36 @@
 
 namespace Cpu_placer {
 	class Cpu_times;
+	template <typename> struct Subject_tree;
 
 	using namespace Genode;
 	using Genode::Trace::Subject_id;
 	using Genode::Trace::Subject_info;
 }
+
+
+/**
+ * Objects of the TRACE subjects, found by subject id
+ *
+ * A placement looks up each of hundreds of threads: a list search per
+ * thread made it quadratic. 'T' is an 'Avl_node<T>' with a member 'id'.
+ */
+template <typename T>
+struct Cpu_placer::Subject_tree
+{
+	Avl_tree<T> _tree { };
+
+	void insert(T &t) { _tree.insert(&t); }
+	void remove(T &t) { _tree.remove(&t); }
+
+	T *find(Subject_id const id)
+	{
+		T *t = _tree.first();
+		while (t && !(t->id == id))
+			t = t->child(id.id > t->id.id);
+		return t;
+	}
+};
 
 
 /**
@@ -48,7 +74,7 @@ class Cpu_placer::Cpu_times : Noncopyable
 
 		enum { MAX_CPUS = 64 };
 
-		struct Thread_sample : List<Thread_sample>::Element
+		struct Thread_sample : List<Thread_sample>::Element, Avl_node<Thread_sample>
 		{
 			Subject_id    const id;
 			Session_label const label;
@@ -69,6 +95,8 @@ class Cpu_placer::Cpu_times : Noncopyable
 
 			bool idle() const { return label == "kernel" && name == "idle"; }
 
+			bool higher(Thread_sample const *s) const { return s->id.id > id.id; }
+
 			/* threads of core and the kernel cannot be moved */
 			bool movable() const { return label != "kernel" && label != "core"; }
 		};
@@ -87,6 +115,8 @@ class Cpu_placer::Cpu_times : Noncopyable
 
 		List<Thread_sample> _samples { };
 
+		Subject_tree<Thread_sample> _sample_tree { };
+
 		/* last sample */
 		uint64_t _cpu_period[MAX_CPUS] { };
 		uint64_t _cpu_idle  [MAX_CPUS] { };
@@ -104,19 +134,14 @@ class Cpu_placer::Cpu_times : Noncopyable
 		{
 			while (Thread_sample * const s = _samples.first()) {
 				_samples.remove(s);
+				_sample_tree.remove(*s);
 				destroy(_heap, s);
 			}
 			_trace.construct(_env, _arg_buffer + 16*1024, _arg_buffer);
 			_generation++;
 		}
 
-		Thread_sample *_lookup(Subject_id const id)
-		{
-			for (Thread_sample *s = _samples.first(); s; s = s->next())
-				if (s->id == id)
-					return s;
-			return nullptr;
-		}
+		Thread_sample *_lookup(Subject_id const id) { return _sample_tree.find(id); }
 
 		static uint64_t _time(Trace::Execution_time const &t) {
 			return t.thread_context ? t.thread_context : t.scheduling_context; }

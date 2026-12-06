@@ -38,13 +38,13 @@ class Cpu_placer::Threads : Noncopyable
 {
 	public:
 
-		struct Entry : List<Entry>::Element
+		struct Entry : List<Entry>::Element, Avl_node<Entry>
 		{
 			Subject_id    const id;
 			Session_label const label;  /* relative to the placer's parent */
 			Trace::Thread_name const name;
 
-			Policy   policy     { Policy::NONE };
+			Cpu_placer::Policy policy     { Cpu_placer::Policy::NONE };
 			unsigned pin        { 0 };
 			unsigned generation { 0 };  /* of the config applied */
 			unsigned hold       { 0 };  /* periods left without a move */
@@ -62,30 +62,29 @@ class Cpu_placer::Threads : Noncopyable
 			Entry(Subject_id id, Session_label const &label,
 			      Trace::Thread_name const &name)
 			: id(id), label(label), name(name) { }
+
+			bool higher(Entry const *e) const { return e->id.id > id.id; }
 		};
 
 	private:
 
 		Heap         &_heap;
 		List<Entry>   _entries        { };
+
+		Subject_tree<Entry> _entry_tree { };
 		unsigned      _generation     { 1 };
 		unsigned      _times_gen      { 0 };
 		Session_label _own            { };
 		Session_label _parent_prefix  { };
 		bool          _out_of_ram     { false };
 
-		Entry *_lookup(Subject_id const id)
-		{
-			for (Entry *e = _entries.first(); e; e = e->next())
-				if (e->id == id)
-					return e;
-			return nullptr;
-		}
+		Entry *_lookup(Subject_id const id) { return _entry_tree.find(id); }
 
 		void _flush()
 		{
 			while (Entry * const e = _entries.first()) {
 				_entries.remove(e);
+				_entry_tree.remove(*e);
 				destroy(_heap, e);
 			}
 		}
