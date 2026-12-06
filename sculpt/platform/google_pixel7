@@ -1,4 +1,4 @@
-config | rtc: yes | cpufreq: yes
+config | rtc: yes | cpufreq: yes | power: yes
 + dvfs | domain: mif   | khz: 3172000
 + dvfs | domain: int   | khz: 533000
 + dvfs | domain: g3d   | khz: 848000

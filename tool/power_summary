@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+#
+# \brief  Summary of a power log of power_log
+# \author Ivan Loskutov
+# \date   2026-12-06
+#
+# SPDX-License-Identifier: MIT
+#
+"""Summarize the counters of a power log (/power/<boot>/power.fxt).
+
+    power_summary <power.fxt> [--from <s>] [--to <s>] [<counter>=<value> ...]
+
+Prints for each counter of the processes "power" and "battery" its mean
+over the time of the log, weighted by how long each value held, and its
+last value. --from and --to limit the mean to seconds since the first
+record. Each <counter>=<value> checks the last value of a counter within
+1 %. Exit status 1 on a failed check.
+"""
+
+import struct
+import sys
+from collections import defaultdict
+
+
+def inline(data, pos, ref):
+    """Inline string at 'pos' and its padded length"""
+    n = ref & 0x7fff
+    return data[pos:pos + n].decode("utf-8", "replace"), (n + 7) // 8 * 8
+
+
+def read(path):
+    data = open(path, "rb").read()
+    hz = 1e9
+    processes = {}
+    samples = defaultdict(list)       # (process koid, name, unit) -> [(t, v)]
+    pos = 0
+    while pos + 8 <= len(data):
+        h, = struct.unpack_from("<Q", data, pos)
+        rtype, size = h & 0xf, ((h >> 4) & 0xfff) * 8
+        if size == 0:
+            break
+        if rtype == 1:
+            hz, = struct.unpack_from("<Q", data, pos + 8)
+        elif rtype == 7:
+            koid, = struct.unpack_from("<Q", data, pos + 8)
+            processes[koid], _ = inline(data, pos + 16, (h >> 24) & 0xffff)
+        elif rtype == 4 and (h >> 16) & 0xf == 1:
+            t, pid = struct.unpack_from("<QQ", data, pos + 8)
+            p = pos + 32
+            name, n = inline(data, p, (h >> 48) & 0xffff)
+            p += n
+            a, = struct.unpack_from("<Q", data, p)
+            unit, n = inline(data, p + 8, (a >> 16) & 0xffff)
+            value, = struct.unpack_from("<d", data, p + 8 + n)
+            samples[(pid, name, unit)].append((t, value))
+        pos += size
+    return hz, processes, samples
+
+
+def mean(points, start, end):
+    """Mean of a step function from 'start' to 'end'"""
+    total = weight = 0.0
+    for i, (t, v) in enumerate(points):
+        a = max(t, start)
+        b = min(points[i + 1][0] if i + 1 < len(points) else end, end)
+        if b > a:
+            total += v * (b - a)
+            weight += b - a
+    return total / weight if weight else (points[-1][1] if points else 0.0)
+
+
+def main():
+    args = sys.argv[1:]
+    if not args:
+        sys.exit(__doc__)
+    path, rest = args[0], args[1:]
+    t_from = t_to = None
+    checks = []
+    while rest:
+        a = rest.pop(0)
+        if a == "--from":
+            t_from = float(rest.pop(0))
+        elif a == "--to":
+            t_to = float(rest.pop(0))
+        else:
+            checks.append(a)
+
+    hz, processes, samples = read(path)
+    if not samples:
+        sys.exit(f"power_summary: no counters in {path}")
+
+    first = min(p[0][0] for p in samples.values())
+    last = max(p[-1][0] for p in samples.values())
+    start = first + int((t_from or 0) * hz)
+    end = first + int(t_to * hz) if t_to is not None else last
+    print(f"{path}: {(last - first) / hz:.0f} s, mean over "
+          f"{(start - first) / hz:.0f}..{(end - first) / hz:.0f} s")
+
+    lasts = {}
+    for (pid, name, unit), points in sorted(samples.items()):
+        lasts[name] = points[-1][1]
+        print(f"  {processes.get(pid, pid):8s} {name:32s} "
+              f"mean {mean(points, start, end):9.1f}  last {points[-1][1]:9.1f} {unit}")
+
+    failed = False
+    for c in checks:
+        name, expected = c.rsplit("=", 1)
+        expected = float(expected)
+        got = lasts.get(name)
+        if got is None or abs(got - expected) > abs(expected) * 0.01:
+            print(f"power_summary: {name} is {got}, expected {expected}", file=sys.stderr)
+            failed = True
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

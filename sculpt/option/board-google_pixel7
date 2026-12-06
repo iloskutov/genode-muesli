@@ -3,6 +3,7 @@ option
 + child platform | binary: gs201_platform | ram: 8M | caps: 200 | priority: driver | managing_system: yes
   . also the wall clock: the PMIC's RTC (rtc: yes of sculpt/platform) and
   . the clocks of the CPU clusters as cpu_placer asks (cpufreq: yes);
+  . the power of the rails from the PMICs' meters every 10 s (power: yes);
   . memory, bus and GPU at fixed rates ('dvfs' nodes, their maximum for
   . now: left alone, the boot loader leaves them at their lowest)
   + provides
@@ -116,13 +117,15 @@ option
 + child hsi2c13 | binary: gs201_i2c | ram: 2M | caps: 100 | priority: driver
   . the bus of the MAX77759: its Type-C controller (0x25) for the USB
   . gadget of the option adb_usb, its PMIC (0x66) for the boot mode of
-  . the reset
+  . the reset, its fuel gauge (0x36), read only, for the battery
   + provides | + i2c
   + config | bus_speed_hz: 400000
     + allow  | bus_address: 0x25
     + allow  | bus_address: 0x66
+    + allow  | bus_address: 0x36
     + policy | label_prefix: adb -> exynos_usb_gadget | bus_address: 0x25 | max_write: 2
     + policy | label_prefix: reset | bus_address: 0x66 | max_write: 8
+    + policy | label_prefix: battery | bus_address: 0x36 | max_write: 1
   + connect
     + platform | + child platform
     + rom      | + parent
@@ -134,6 +137,28 @@ option
     + rom system | + child model   | label: system
     + i2c        | + child hsi2c13
     + rom        | + parent
+
++ child battery | binary: max77759_battery | ram: 1M | caps: 100 | priority: driver
+  . the state of the battery from the fuel gauge, report 'battery'
+  + config | period_ms: 10000
+  + connect
+    + i2c    | + child hsi2c13
+    + report | + child report
+    + rom    | + parent
+
++ child power_log | binary: power_log | ram: 4M | caps: 150
+  . the power draw in files of the store, one directory per boot,
+  . /power/<boot>/power.fxt for Perfetto, the last 10 boots: the rails
+  . from the PMICs' meters (report 'power' of the platform driver) and
+  . the battery. Like log_store, it starts once the store is in use, and
+  . it is part of this required option, not of the deploy
+  + config | boots: 10
+    + vfs | + fs
+  + connect
+    + rom power   | + child report | label: platform/power
+    + rom battery | + child report | label: battery/battery
+    + fs          | + child store.fs
+    + rom         | + parent
 
 + child exynos_ufs | binary: exynos_ufs | ram: 128M | caps: 500 | priority: driver
   . the phone's storage, unit sda (its GPT holds 'userdata')

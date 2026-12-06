@@ -1,0 +1,117 @@
+#
+# The log of the power draw: power_log on Linux
+#
+# 'dynamic_rom' plays the reports of gs201_platform ("power", two rails)
+# and max77759_battery ("battery"): the first values at once, new ones
+# after 1 s. 'power_log' writes them through 'lx_fs' to the host, which
+# starts with the directories of 11 earlier boots, power/0001 to 0011.
+# With 'boots: 10' it removes 0001 and 0002 and writes
+# <run dir>/genode/fs/power/0012/power.fxt.
+#
+# The test checks the directories, the file with tool/fxt_check, and the
+# counters of the processes "power" and "battery" with their last values:
+# the rails and their total in mW, the draw from the battery
+# (4000 mV * 250 mA discharge = 1000 mW).
+#
+#   make run/power_log_linux KERNEL=linux BOARD=linux
+#
+
+assert {[have_spec linux]}
+
+build { core init timer lib/ld lib/vfs server/lx_fs server/dynamic_rom
+        app/power_log }
+
+create_boot_directory
+
+source [genode_dir]/repos/muesli/run/fxt_trace.inc
+
+proc power_rom { display_uw cpu_uw } {
+	return "      + inline
+      | + power | ms: 10000
+      |   + rail | name: VSYS_PWR_DISPLAY | subsys: Display     | uw: $display_uw | uw_s: 1
+      |   + rail | name: S4M_VDD_CPUCL0   | subsys: CPU(LITTLE) | uw: $cpu_uw | uw_s: 1
+" }
+
+proc battery_rom { percent current_ma } {
+	return "      + inline
+      | + battery | percent: $percent | voltage_mv: 4000 | current_ma: $current_ma
+      |           | charging: no | temp_c: 29
+" }
+
+install_config [string cat {
+config
++ parent-provides
+  + service ROM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start lx_fs | ld: no | ram: 4M
+  + provides | + service File_system
+  + config
+    + default-policy | root: /fs | writeable: yes
+  + route | + any-service | + parent
+
++ start dynamic_rom | ram: 4M
+  + provides | + service ROM
+  + config
+    + rom power
+} [power_rom 31300 100000] {      + sleep | milliseconds: 1000
+} [power_rom 200 10400] {      + sleep | milliseconds: 100000
+    + rom battery
+} [battery_rom 87 -312] {      + sleep | milliseconds: 1000
+} [battery_rom 86 -250] {      + sleep | milliseconds: 100000
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+
++ start power_log | ram: 4M
+  + config | boots: 10
+    + vfs | + fs
+  + route
+    + service ROM | label: power   | + child dynamic_rom
+    + service ROM | label: battery | + child dynamic_rom
+    + service File_system | + child lx_fs
+    + any-service         | + parent
+-
+}]
+
+build_boot_image [build_artifacts]
+
+exec rm -rf [run_dir]/genode/fs
+for {set i 1} {$i <= 11} {incr i} {
+	exec mkdir -p [format "[run_dir]/genode/fs/power/%04d" $i] }
+
+append qemu_args " -nographic "
+
+run_genode_until {power log of this boot in /power/0012/power.fxt} 30
+after 2000
+
+set dir [run_dir]/genode/fs/power
+if {[file exists $dir/0001] || [file exists $dir/0002] || ![file exists $dir/0003]} {
+	puts stderr "Error: wrong boot directories"
+	exit 1 }
+
+fxt_check $dir/0012/power.fxt "!power" "!battery"
+
+# the last values: 0.2 + 10.4 = 10.6 mW in total, 1000 mW from the battery
+if {[catch { exec [genode_dir]/repos/muesli/tool/power_summary $dir/0012/power.fxt \
+                  "total=10.6" "draw=1000" "Display VSYS_PWR_DISPLAY=0.2" } result]} {
+	puts stderr "Error: $result"
+	exit 1 }
+puts $result
+
+foreach counter { "Display VSYS_PWR_DISPLAY" "CPU(LITTLE) S4M_VDD_CPUCL0" total draw voltage current charge temp } {
+	if {[string first $counter $result] < 0} {
+		puts stderr "Error: no counter '$counter'"
+		exit 1 }
+}
+
+puts "Test succeeded"
