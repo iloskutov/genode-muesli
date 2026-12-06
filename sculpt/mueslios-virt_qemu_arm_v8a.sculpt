@@ -40,9 +40,10 @@ build: app/lock
 
 # the base's init, sandbox and libc from this tree, with the pixel7 fixes
 # that are not released yet (sandbox: running children reported as
-# running; libc: defaults without <libc> node); they replace the released
-# archives of pkg/muesli in the image, the depot keeps the released ones
-build: init lib/sandbox lib/libc
+# running; libc: defaults without <libc> node; nitpicker: sync only to
+# sessions with a pixel on screen); they replace the released archives of
+# pkg/muesli in the image, the depot keeps the released ones
+build: init lib/sandbox lib/libc server/nitpicker
 
 # depot_remove of the pixel7 branch: removes only the version of a pkg
 # or archive asked for, not the others beside it
