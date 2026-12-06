@@ -82,6 +82,7 @@ struct Chacheli::Request
 	bool      keep, force, replace;
 	Ssid      ssid;
 	Secret    passphrase;
+	Value     seconds;
 
 	static Request from_node(Node const &node)
 	{
@@ -98,7 +99,8 @@ struct Chacheli::Request
 		         .force     = node.attribute_value("force", false),
 		         .replace   = node.attribute_value("replace", false),
 		         .ssid      = node.attribute_value("ssid", Ssid()),
-		         .passphrase = node.attribute_value("passphrase", Secret()) };
+		         .passphrase = node.attribute_value("passphrase", Secret()),
+		         .seconds   = node.attribute_value("seconds", Value()) };
 	}
 
 	/**
@@ -121,7 +123,8 @@ struct Chacheli::Request
 			{ "caps",      Value::capacity()     },
 			{ "priority",  Value::capacity()     },
 			{ "ssid",      Ssid::capacity()      },
-			{ "passphrase", Secret::capacity()   } };
+			{ "passphrase", Secret::capacity()   },
+			{ "seconds",   Value::capacity()     } };
 
 		for (auto const &attr : attrs)
 			if (node.attribute_value(attr.name, String<256>()).length() > attr.capacity)

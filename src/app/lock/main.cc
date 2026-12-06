@@ -44,9 +44,10 @@
  * With 'pin_rom: yes' the PIN may also come from the ROM "pin" (MüesliOS:
  * /model/child/lock, written by 'lf lock pin'), read anew whenever it
  * changes; its 'pin' attribute replaces the config's, an empty ROM or one
- * without a valid 'pin' leaves the config's:
+ * without a valid 'pin' leaves the config's. Its 'idle_s' replaces the
+ * config's as well (written by 'lf screen'):
  *
- *   lock | pin: 5678
+ *   lock | pin: 5678 | idle_s: 60
  *
  * A new PIN counts from the next entry on; the screen stays as it is.
  *
@@ -163,7 +164,7 @@ struct Lock::Main : Top_level_dialog
 	 * The idle timeout: restarted by every touch and key, it turns the
 	 * panel off and locks
 	 */
-	unsigned _idle_s = 0;
+	unsigned _idle_s = 0, _config_idle_s = 0;
 
 	Timer::Connection _timer { _env };
 
@@ -188,6 +189,19 @@ struct Lock::Main : Top_level_dialog
 
 	Signal_handler<Main> _activity_handler {
 		_env.ep(), *this, &Main::_handle_activity };
+
+	/* 0: never */
+	void _set_idle(unsigned s)
+	{
+		_idle_s = s;
+		if (s && !_touch.constructed()) {
+			_touch   .construct(_env, "touch");
+			_keystate.construct(_env, "keystate");
+			_touch   ->sigh(_activity_handler);
+			_keystate->sigh(_activity_handler);
+		}
+		_restart_idle();
+	}
 
 	void _handle_idle()
 	{
@@ -324,6 +338,12 @@ struct Lock::Main : Top_level_dialog
 			_entered = { };
 			log("PIN changed");
 			_refresh();
+		}
+
+		unsigned const idle_s = _pin_rom->node().attribute_value("idle_s", _config_idle_s);
+		if (idle_s != _idle_s) {
+			_set_idle(idle_s);
+			log("idle timeout ", idle_s, " s");
 		}
 	}
 
@@ -660,6 +680,10 @@ struct Lock::Main : Top_level_dialog
 		}
 		_config_pin = _pin;
 
+		_timer.sigh(_idle_handler);
+		_config_idle_s = config.attribute_value("idle_s", 0u);
+		_set_idle(_config_idle_s);
+
 		if (config.attribute_value("pin_rom", false)) {
 			_pin_rom.construct(_env, "pin");
 			_pin_rom->sigh(_pin_rom_handler);
@@ -671,16 +695,6 @@ struct Lock::Main : Top_level_dialog
 			        "the GUI server reports its size");
 
 		_keys.info_sigh(_screen_handler);
-
-		_timer.sigh(_idle_handler);
-
-		_idle_s = config.attribute_value("idle_s", 0u);
-		if (_idle_s) {
-			_touch   .construct(_env, "touch");
-			_keystate.construct(_env, "keystate");
-			_touch   ->sigh(_activity_handler);
-			_keystate->sigh(_activity_handler);
-		}
 
 		if (config.attribute_value("notifications", false)) {
 			_notifications.construct(_env, "notifications");

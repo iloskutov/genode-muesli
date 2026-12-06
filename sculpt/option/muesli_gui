@@ -14,6 +14,9 @@ option
     + rom nitpicker   | + parent
     + rom config      | + child model | label: child/gui
     + rom focus       | + child gui_focus
+    + rom display     | + child report | label: lock/display
+    + report touch    | + child gui_activity
+    + report keystate | + child gui_activity
     + report          | + child report
 
 + child event_filter | binary: event_filter | caps: 120 | ram: 2M | priority: driver
@@ -49,14 +52,31 @@ option
   + connect
     + rom lock_state | + child report | label: lock/state
 
++ child gui_activity | binary: report_rom | ram: 1M | caps: 100 | priority: driver
+  . the touch and key reports of gui, only for lock's idle timeout: they
+  . tell where a touch starts and which key is pressed, so they stay out of
+  . the report server that others read
+  + provides
+    + rom
+    + report
+  + config
+    + policy | label: lock -> touch    | report: gui -> touch
+    + policy | label: lock -> keystate | report: gui -> keystate
+  + connect
+    + rom | + parent
+
 + child lock | binary: lock | ram: 64M | caps: 400 | priority: driver
   . the PIN pad above everything; its menu_view runs as its own child; the
-  . PIN of 'lf lock pin' (/model/child/lock) replaces the image's 1234
-  + config | pin: 1234 | pin_rom: yes | width: 1080 | height: 2400 | lock_key: KEY_POWER
+  . PIN of 'lf lock pin' and the idle timeout of 'lf screen'
+  . (/model/child/lock) replace the image's 1234 and 30 s. Its report
+  . "display" switches the panel and the GUI server (black, no sync)
+  + config | pin: 1234 | pin_rom: yes | idle_s: 30 | width: 1080 | height: 2400 | lock_key: KEY_POWER
   + connect
-    + gui     | + child gui
-    + fs      | + child font
-    + report  | + child report
-    + rom pin | + child model | label: child/lock
-    + rom     | + parent
+    + gui          | + child gui
+    + fs           | + child font
+    + report       | + child report
+    + rom pin      | + child model | label: child/lock
+    + rom touch    | + child gui_activity
+    + rom keystate | + child gui_activity
+    + rom          | + parent
 -

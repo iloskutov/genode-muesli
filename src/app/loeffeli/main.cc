@@ -32,6 +32,7 @@
 #include <proprietary.h>
 #include <phone_data.h>
 #include <lock.h>
+#include <screen.h>
 #include <reboot.h>
 #include <apps.h>
 
@@ -85,6 +86,9 @@ namespace Loeffeli {
 		{ "lock", Lock::synopsis,
 		  "the PIN of the lock screen: whether it is the image's, set it",
 		  Lock::command },
+		{ "screen", Screen::synopsis,
+		  "the idle timeout that turns the panel off and locks: show it,\n      set it in seconds or 'never'",
+		  Screen::command },
 		{ "phone_data", Phone_data::synopsis,
 		  "the data of this phone (NV, IMEIs, ...) in the storage: what is\n      there, list; import it from the phone's partitions, check it",
 		  Phone_data::command },

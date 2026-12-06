@@ -28,6 +28,10 @@
 #
 # With the QMP socket of Qemu (tool/mueslios_qmp), the GUI base:
 #
+#   screen_never lf screen says the image's timeout of 30 s; lf screen
+#                timeout never: "timeout: never" (so that no later
+#                check finds the panel off; one that went off before is
+#                switched on with F12)
 #   lock_shown   /report/lock/state says locked, the PIN pad is on the
 #                panel (its key 2 is light)
 #   unlock       taps on 1 2 3 4 OK: unlocked, the pad left the panel
@@ -89,6 +93,18 @@
 #                  it logs 'settings: data_on', data is on (screenshots
 #                  mueslios_settings_*.png next to the QMP socket); then
 #                  data off
+#   settings_screen  in Settings, a tap on Display and on "1 minute": it
+#                  logs 'settings: screen_timeout 60', lf screen says
+#                  60 s; lf screen timeout never
+#   screen_off     the shell runs, unlocked; lf screen timeout 5: the
+#                  panel goes off (/report/lock/display), locked, black
+#                  where the PIN pad is; a trace of 10 s while off (lf
+#                  trace on --flight, dump, off; the option fxt_trace
+#                  writes to ram_fs for it, tool/fxt_check) has no context
+#                  switch to the children of the shell's pkg (the shell,
+#                  its keyboard, Settings: no drawing, no polling) and of
+#                  glmark2's (its frames wait for the GUI server's sync); lf
+#                  screen timeout never, F12 shows the pad again
 #
 # The storage: the store of
 # extent_block, the reservation file in the disk's userdata, last because
@@ -226,7 +242,33 @@ lock_state()
 pad_pixel() { "$qmp_tool" "$qmp" pixel 267 443; }
 background=000000
 
+# wait up to <secs> s until /report/lock/display says 'display: <on|off>'
+display_state()
+{
+	local i
+	for ((i = 0; i < $2*2; i++)); do
+		dev shell cat /report/lock/display 2>/dev/null | grep -q "display: $1" && return 0
+		sleep 0.5
+	done
+	return 1
+}
+
 if [ -n "$qmp" ]; then
+	image=$(dev shell lf screen 2>&1)
+	set=$(dev shell lf screen timeout never 2>&1); rc=$?
+	shown=$(dev shell lf screen 2>&1)
+	if grep -q "^timeout: 30 s$" <<< "$image" && grep -q "^image's: 30 s$" <<< "$image" &&
+	   [ $rc -eq 0 ] && grep -q "^timeout: never$" <<< "$shown"; then
+		pass screen_never
+	else
+		fail screen_never "'$image', exit $rc '$set', '$shown'"
+	fi
+	if display_state off 1; then
+		echo "INFO   the panel went off before the check, F12"
+		"$qmp_tool" "$qmp" key f12
+		display_state on 5
+	fi
+
 	if lock_state yes 30 && [ "$(pad_pixel)" != "$background" ]; then
 		pass lock_shown
 	else
@@ -530,6 +572,77 @@ if [ -n "$qmp" ]; then
 	else
 		fail settings_ui "tapped: $tapped, '$(dev shell cat /report/channel/network_state 2>&1)'"
 	fi
+
+	# Display (the row below Network & internet), then "1 minute"
+	"$qmp_tool" "$qmp" tap 34 115       # back to the home page
+	sleep 2
+	"$qmp_tool" "$qmp" tap 270 290       # Display
+	sleep 2
+	settings_shot display
+	"$qmp_tool" "$qmp" tap 270 362       # "1 minute", the third row
+	tapped=no
+	for ((i = 0; i < 10; i++)); do
+		sleep 1
+		dev shell lf log -n 40 2>/dev/null | grep -q "settings: screen_timeout 60" && { tapped=yes; break; }
+	done
+	sleep 2
+	settings_shot display_minute
+	shown=$(dev shell lf screen 2>&1)
+	never=$(dev shell lf screen timeout never 2>&1)
+	if [ $tapped = yes ] && grep -q "^timeout: 60 s$" <<< "$shown"; then
+		pass settings_screen
+	else
+		fail settings_screen "tapped: $tapped, '$shown'"
+	fi
+
+	# the screen off: the shell and the apps quiet, traced into ram_fs
+	newest_trace() { dev shell ls /data/trace 2>/dev/null | tr -d '\r' | tr ' \t' '\n\n' | grep '\.fxt$' | sort -n | tail -1; }
+	option=$(mktemp)
+	dev pull /model/option/fxt_trace "$option" > /dev/null 2>&1
+	sed 's/+ child store\.fs/+ child ram_fs/' "$option" > "$option.ram"
+	dev push "$option.ram" /model/option/fxt_trace > /dev/null 2>&1
+	shell_runs=no; running faenschterli 10 && shell_runs=yes
+	if display_state off 1; then "$qmp_tool" "$qmp" key f12; display_state on 5; fi
+	if lock_state yes 1; then
+		"$qmp_tool" "$qmp" tap 112 443  267 443  424 443  112 542  424 740
+		lock_state no 10
+	fi
+	set=$(dev shell lf screen timeout 5 2>&1)
+	off=no; display_state off 20 && off=yes
+	locked=no; lock_state yes 1 && locked=yes
+	sleep 1
+	black=no; [ "$(pad_pixel)" = "$background" ] && black=yes
+	before=$(newest_trace)
+	traced=$(dev shell lf trace on --flight 2>&1)
+	sleep 10
+	traced="$traced; $(dev shell lf trace dump 2>&1)"
+	sleep 5
+	traced="$traced; $(dev shell lf trace off 2>&1)"
+	file=$(newest_trace)
+	quiet=no; checked="no trace file ($traced)"
+	trace=$(dirname "$qmp")/mueslios_screen_off.fxt
+	if [ -n "$file" ] && [ "$file" != "$before" ] &&
+	   dev exec-out cat "/data/trace/$file" > "$trace"; then
+		checked=$("$(dirname "$0")/fxt_check" "$trace" \
+		          "-init -> runtime -> faenschterli -> *" \
+		          "-init -> runtime -> glmark2_26 -> *" 2>&1) && quiet=yes
+	fi
+	dev shell rm "/data/trace/$file" > /dev/null 2>&1
+	dev push "$option" /model/option/fxt_trace > /dev/null 2>&1
+	rm -f "$option" "$option.ram"
+	still_off=no; display_state off 1 && still_off=yes
+	never=$(dev shell lf screen timeout never 2>&1)
+	"$qmp_tool" "$qmp" key f12
+	on=no; display_state on 10 && on=yes
+	sleep 1
+	pad=no; [ "$(pad_pixel)" != "$background" ] && pad=yes
+	if [ $shell_runs = yes ] && [ $off = yes ] && [ $locked = yes ] && [ $black = yes ] &&
+	   [ $quiet = yes ] && [ $still_off = yes ] && [ $on = yes ] && [ $pad = yes ]; then
+		pass screen_off
+	else
+		fail screen_off "shell runs: $shell_runs, '$set', off: $off, locked: $locked, black: $black, quiet: $quiet, still off: $still_off, on again: $on, pad: $pad, '$never'"
+	fi
+	echo "INFO   trace while off: $(grep -E 'switched to most|context switches|fxt_check|no trace' <<< "$checked" | tr '\n' ' ')"
 fi
 dev shell lf data off > /dev/null 2>&1
 

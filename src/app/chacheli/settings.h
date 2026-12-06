@@ -14,16 +14,18 @@
  *   settings          what the app shows: the version of the image, the
  *                   phone's model ('model' of /model/manager), the storage
  *                   in use (Chacheli's report 'storage'), WiFi ('wifi.h')
- *                   and mobile data ('mobile_data.h')
+ *                   mobile data ('mobile_data.h') and the screen's idle
+ *                   timeout ('screen.h')
  *
  *   settings | version: 26.04 | model: Pixel 7 | storage: store
  *   + wifi   | driver: on | state: connected | ssid: Home | ...
  *     + accesspoint | ssid: Home | protection: WPA2 | quality: 70 | saved: yes
  *     + saved       | ssid: Home | protection: WPA2
  *   + mobile | status: registered | operator: NXM | data: on | ...
+ *   + screen | timeout_s: 30
  *
- * The app may ask for the WiFi and the mobile-data actions only; they are
- * those of lf as well. 'settings' is reported anew only if its content
+ * The app may ask for the WiFi, the mobile-data and the screen actions only;
+ * the WiFi and mobile-data ones are those of lf as well. 'settings' is reported anew only if its content
  * changed (the router reports its state every few seconds).
  */
 
@@ -37,11 +39,13 @@
 /* local includes */
 #include <wifi.h>
 #include <mobile_data.h>
+#include <screen.h>
 
 namespace Chacheli { class Settings; }
 
 
-class Chacheli::Settings : Action, Wifi::Observer, Mobile_data::Observer
+class Chacheli::Settings : Action, Wifi::Observer, Mobile_data::Observer,
+                           Screen::Observer
 {
 	public:
 
@@ -63,6 +67,7 @@ class Chacheli::Settings : Action, Wifi::Observer, Mobile_data::Observer
 
 		Wifi        _wifi        { _alloc, _vfs, *this };
 		Mobile_data _mobile_data { _env, _alloc, _vfs, *this };
+		Screen      _screen      { _alloc, _vfs, *this };
 
 		Requests _requests { _env, _alloc, *this, "settings_answer" };
 
@@ -100,7 +105,8 @@ class Chacheli::Settings : Action, Wifi::Observer, Mobile_data::Observer
 						g.attribute("model", model);
 					g.attribute("storage", storage);
 					_wifi.gen_status(g);
-					_mobile_data.gen_status(g); });
+					_mobile_data.gen_status(g);
+					_screen.gen_status(g); });
 
 			result.with_result(
 				[&] (size_t num_bytes) {
@@ -141,7 +147,8 @@ class Chacheli::Settings : Action, Wifi::Observer, Mobile_data::Observer
 		bool perform_setting(Request const &request, Answer &answer)
 		{
 			return _wifi.perform(request, answer)
-			    || _mobile_data.perform(request, answer);
+			    || _mobile_data.perform(request, answer)
+			    || _screen.perform(request, answer);
 		}
 
 		/**
@@ -163,6 +170,11 @@ class Chacheli::Settings : Action, Wifi::Observer, Mobile_data::Observer
 		 * Mobile_data::Observer interface
 		 */
 		void mobile_changed() override { _update(); }
+
+		/**
+		 * Screen::Observer interface
+		 */
+		void screen_changed() override { _update(); }
 };
 
 #endif /* _SETTINGS_H_ */

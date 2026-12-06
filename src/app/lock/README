@@ -14,6 +14,9 @@ the scenario takes it from the desktop while locked, by the "state" report
 :lock_key: the key that locks (default KEY_POWER)
 :idle_s:   no touch and no key for that many seconds turn the panel off and
            lock (default 0: never)
+:pin_rom:  'yes': the ROM "pin" may replace 'pin' and 'idle_s', read anew
+           whenever it changes (MüesliOS: /model/child/lock, written by
+           'lf lock pin' and 'lf screen')
 :notifications: 'yes': count what came in on the lock screen, and turn the
            panel on for it (see below)
 :adb:      'yes': answer adb's question (see below)

@@ -8,17 +8,21 @@
 #
 """Summarize an FXT file of fxt_trace and check its structure.
 
-    fxt_check <file.fxt> [<process> | !<process> | %<process> | =<process> ...]
+    fxt_check <file.fxt> [<process> | !<process> | %<process> | =<process>
+                          | -<process>[:<max>] ...]
 
 Checks the magic number, that every record fits in the file, that every
 event has a named thread of a named process, and that the durations of
 each thread are balanced (an end may come first: tracing started within
 a call). Each <process> must appear with at least one duration, each
 !<process> with no event but counters, each %<process> with a thread in
-context switches, each =<process> with the counters ram and caps. Context switches must name known threads, an idle side
+context switches, each =<process> with the counters ram and caps, each -<process> with
+at most <max> (default 0) context switches to its threads, a <process>
+ending in '*' standing for all processes whose names begin so. Context switches must name known threads, an idle side
 carries an Int32 weight argument. A string index must be defined by a
 string record before its use. Prints the length of the trace, the number of records and events, and the
-processes with their events and counters. Exit status 1 on an error.
+processes with their events and counters, and the processes whose threads
+were switched to most. Exit status 1 on an error.
 """
 
 import struct
@@ -166,8 +170,24 @@ def main():
         per_cpu = ", ".join(f"cpu{c} {n}" for c, n in sorted(switches.items()))
         print(f"  context switches: {per_cpu}; with an idle side: {idle_sides}; "
               f"to 'unknown': {sum(n for k, n in switched_in.items() if names[k] == 'unknown')}")
+        per_process = Counter()
+        for t, n in switched_in.items():
+            per_process[names.get(thread_process.get(t), names[t])] += n
+        print("  switched to most: " + ", ".join(
+            f"{name} {n}" for name, n in per_process.most_common(10)))
+
+    def matches(name, pattern):
+        return name.startswith(pattern[:-1]) if pattern.endswith("*") else name == pattern
 
     for want in wanted:
+        if want.startswith("-"):
+            pattern, _, limit = want[1:].partition(":")
+            limit = int(limit or 0)
+            for pid in {p for p, n in names.items() if matches(n, pattern)}:
+                n = sum(c for t, c in switched_in.items() if thread_process.get(t) == pid)
+                if n > limit:
+                    fail(f"{n} context switches to threads of '{names[pid]}', at most {limit}")
+            continue
         if want.startswith("="):
             pids = [p for p, n in names.items() if n == want[1:]]
             if not any({"ram", "caps"} <= counters[p] for p in pids):

@@ -9,7 +9,8 @@
  *                         digit shown as '*'; without one two lines of
  *                         stdin) and sets it only if both match and it has
  *                         4 to 8 digits: written to /model/child/lock
- *                         ('lock | pin: <digits>'), which the lock screen
+ *                         ('lock | pin: <digits>', beside the 'idle_s' of
+ *                         'lf screen'), which the lock screen
  *                         reads as ROM 'pin' (option muesli_gui,
  *                         'pin_rom: yes') and takes at once
  *
@@ -45,10 +46,51 @@ namespace Loeffeli::Lock {
 	using Pin = Genode::String<MAX_DIGITS + 2>;
 
 	/**
+	 * What /model/child/lock sets: the PIN of 'lf lock pin', the idle
+	 * timeout of 'lf screen'; each write keeps the other
+	 */
+	struct Model
+	{
+		Pin      pin;
+		bool     has_idle;
+		unsigned idle_s;
+
+		static Model read()
+		{
+			Model m { };
+			Buffer buffer { };
+			if (read_file(pin_path, buffer) && buffer.size()) {
+				Node const node { buffer.span() };
+				m.pin      = node.attribute_value("pin", Pin());
+				m.has_idle = node.has_attribute("idle_s");
+				m.idle_s   = node.attribute_value("idle_s", 0u);
+			}
+			return m;
+		}
+
+		bool write() const
+		{
+			char buf[128];
+			Genode::Generator::Result const result =
+				Genode::Generator::generate({ buf, sizeof(buf) }, "lock",
+					[&] (Genode::Generator &g) {
+						if (pin.length() > 1) g.attribute("pin", pin);
+						if (has_idle)         g.attribute("idle_s", idle_s); });
+
+			size_t const n = result.convert<size_t>(
+				[&] (size_t n)             { return n; },
+				[&] (Genode::Buffer_error) { return size_t(0); });
+
+			return n && write_file(pin_path, { buf, n });
+		}
+	};
+
+	/**
 	 * Read one PIN: after 'prompt' on a terminal with '*' per character,
 	 * else a line of stdin
 	 *
-	 * eturn  false at the end of the input, or if the line is too long
+	 * 
+eturn  false at the end of the input, or if the line is too long
 	 */
 	static inline bool read_pin(bool tty, char const *prompt, Pin &pin)
 	{
@@ -131,18 +173,9 @@ inline int Loeffeli::Lock::set_pin()
 	if (first != second)
 		return failed("the PINs do not match, PIN not changed");
 
-	char const * const pin = first.string();
-
-	char buf[128];
-	Genode::Generator::Result const result =
-		Genode::Generator::generate({ buf, sizeof(buf) }, "lock",
-			[&] (Genode::Generator &g) { g.attribute("pin", pin); });
-
-	size_t const n = result.convert<size_t>(
-		[&] (size_t n)             { return n; },
-		[&] (Genode::Buffer_error) { return size_t(0); });
-
-	if (!n || !write_file(pin_path, { buf, n }))
+	Model model = Model::read();
+	model.pin = first;
+	if (!model.write())
 		return failed("cannot write ", pin_path);
 
 	printf("PIN set; 'lf configs save' keeps it after a reboot\n");
