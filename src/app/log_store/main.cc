@@ -30,6 +30,7 @@
 #include <os/vfs.h>
 #include <terminal_session/connection.h>
 #include <timer_session/connection.h>
+#include <mueslios/boot_dirs.h>
 
 namespace Log_store {
 	using namespace Genode;
@@ -45,7 +46,7 @@ struct Log_store::Main
 
 	Attached_rom_dataspace _config { _env, "config" };
 
-	unsigned const _boots     = max(_config.node().attribute_value("boots", 10u), 1u);
+	unsigned const _boots     = _config.node().attribute_value("boots", 10u);
 	unsigned const _period_ms = max(_config.node().attribute_value("period_ms", 1000u), 100u);
 
 	size_t const _rate  = _config.node().attribute_value("rate",  Number_of_bytes(64*1024));
@@ -59,77 +60,12 @@ struct Log_store::Main
 
 	using Path = Directory::Path;
 
-	static Path _boot_dir(unsigned boot) {
-		return Path("/log/", Right_aligned_number(boot)); }
+	Mueslios::Boot_dirs _dirs { _root, "/log", _boots };
 
-	/* boot numbers with four digits at least, so that they sort by name */
-	struct Right_aligned_number
-	{
-		unsigned value;
-
-		void print(Output &out) const
-		{
-			for (unsigned d = 1000; d > 1 && value < d; d /= 10)
-				Genode::print(out, "0");
-			Genode::print(out, value);
-		}
-	};
-
-	/* numbers of the boot directories, ascending */
-	enum { MAX_BOOTS = 256 };
-	unsigned _numbers[MAX_BOOTS] { };
-	unsigned _count = 0;
-
-	void _scan()
-	{
-		_count = 0;
-		Directory log_dir { _root, "/log" };
-		log_dir.for_each_entry([&] (Directory::Entry const &e) {
-			if (!e.dir() || _count == MAX_BOOTS) return;
-			unsigned n = 0;
-			if (ascii_to(e.name().string(), n) != e.name().length() - 1) return;
-			_numbers[_count++] = n;
-		});
-
-		/* insertion sort, there are few */
-		for (unsigned i = 1; i < _count; i++)
-			for (unsigned j = i; j > 0 && _numbers[j - 1] > _numbers[j]; j--) {
-				unsigned const t = _numbers[j]; _numbers[j] = _numbers[j - 1]; _numbers[j - 1] = t; }
-	}
-
-	void _remove(unsigned boot)
-	{
-		Path const path = _boot_dir(boot);
-		{
-			Directory dir { _root, path };
-			Path files[16] { };
-			for (;;) {
-				unsigned n = 0;
-				dir.for_each_entry([&] (Directory::Entry const &e) {
-					if (n < 16) files[n++] = Path(e.name()); });
-				for (unsigned i = 0; i < n; i++)
-					dir.unlink(files[i]);
-				if (n < 16) break;
-			}
-		}
-		_root.unlink(path);
-		log("removed ", path);
-	}
-
-	unsigned const _boot = [&] {
-		_root.create_sub_directory("/log", _ts);
-		_scan();
-		while (_count >= _boots) {
-			_remove(_numbers[0]);
-			for (unsigned i = 1; i < _count; i++) _numbers[i - 1] = _numbers[i];
-			_count--;
-		}
-		unsigned const boot = _count ? _numbers[_count - 1] + 1 : 1;
-		_root.create_sub_directory(_boot_dir(boot), _ts);
-		log("log of this boot in ", _boot_dir(boot), "/log.txt");
-		return boot; } ();
-
-	Path const _file { _boot_dir(_boot), "/log.txt" };
+	Path const _file = [&] {
+		Path const file { _dirs.path(_dirs.current), "/log.txt" };
+		log("log of this boot in ", file);
+		return file; } ();
 
 	enum { CHUNK = 4096 };
 	char _chunk[CHUNK];
@@ -144,8 +80,8 @@ struct Log_store::Main
 		if (!previous.avail())
 			return;
 
-		Path const path = (_count ? Path(_boot_dir(_numbers[_count - 1]), "/ram.log")
-		                          : Path(_boot_dir(_boot), "/previous.log"));
+		Path const path = (_dirs.previous ? Path(_dirs.path(_dirs.previous), "/ram.log")
+		                                  : Path(_dirs.path(_dirs.current), "/previous.log"));
 		size_t total = 0;
 		try {
 			New_file file { _root, path, _ts };
