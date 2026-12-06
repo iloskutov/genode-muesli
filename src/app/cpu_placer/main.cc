@@ -191,6 +191,12 @@ struct Cpu_placer::Main
 	unsigned               _num_samplers { 0 };
 
 	unsigned _period_ms         { 20 };
+
+	/*
+	 * Time counted in periods: no timer call each period. A period that
+	 * runs late (signals merged) makes the holds a bit longer.
+	 */
+	uint64_t _now_ms { 0 };
 	unsigned _placement_periods { 5 };
 	unsigned _tick              { 0 };
 	unsigned _load_threads      { 3 };
@@ -610,7 +616,7 @@ void Cpu_placer::Main::_govern_clocks()
 	if (!_cpufreq.constructed() || !_request_reporter.constructed())
 		return;
 
-	uint64_t const now_ms = _timer.elapsed_ms();
+	uint64_t const now_ms = _now_ms;
 
 	bool changed = false;
 
@@ -687,7 +693,7 @@ void Cpu_placer::Main::_govern_clocks()
 
 void Cpu_placer::Main::_log_load()
 {
-	uint64_t const now_ms = _timer.elapsed_ms();
+	uint64_t const now_ms = _now_ms;
 	if (!_load_log_ms || now_ms - _load_logged_ms < _load_log_ms)
 		return;
 	_load_logged_ms = now_ms;
@@ -733,6 +739,8 @@ void Cpu_placer::Main::_log_load()
 void Cpu_placer::Main::_handle_period()
 {
 	bool const placement = (++_tick % _placement_periods) == 0;
+
+	_now_ms += _period_ms;
 
 	/*
 	 * The threads' times through TRACE for each placement, for every
