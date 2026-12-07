@@ -67,7 +67,9 @@
 #                  before telephony (its ROMs and reports are channels of
 #                  'report')
 #   telephony      lf depot install of telephony: it runs, its call_state
-#                  and network_state are channels (/report/channel)
+#                  and network_state are channels (/report/channel), and
+#                  call_log, which its child 'call_log' reports at its start
+#                  (a child of the pkg may fail while the pkg runs)
 #   apps           lf depot install of phone, mesa26_gpu-softpipe and
 #                  glmark2_26: "in the launcher", both apps in
 #                  /model/catalog, glmark2's gpu and driver ROM
@@ -434,7 +436,7 @@ fi
 out=$(secs=300 dev shell lf depot install iloskutov_pixel7/pkg/telephony 2>&1); rc=$?
 channels=$(dev shell ls /report/channel 2>&1)
 if [ $rc -eq 0 ] && grep -q "installed telephony" <<< "$out" && running telephony 30 &&
-   grep -q "network_state" <<< "$channels"; then
+   grep -q "network_state" <<< "$channels" && grep -qw "call_log" <<< "$channels"; then
 	pass telephony
 else
 	fail telephony "exit $rc, '$out', /report/channel: '$channels'"

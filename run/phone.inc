@@ -377,6 +377,7 @@ proc phone_ui_nodes { } {
       + any-child
 
 + start call_log | caps: 200 | ram: 4M
+  + binary call_log_store
   + config
     + vfs | + ram
   + route
