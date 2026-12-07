@@ -1,0 +1,37 @@
+#
+# VM sessions opened and closed in a row, more than base-hw has VM IDs
+# (test/vm_sessions)
+#
+#   make run/vm_sessions KERNEL=hw BOARD=virt_qemu_arm_v8a
+#
+
+build { core init lib/ld test/vm_sessions }
+
+create_boot_directory
+
+install_config {
+config
++ parent-provides
+  + service LOG
+  + service PD
+  + service CPU
+  + service ROM
+  + service VM
+
++ default | caps: 100 | ram: 1M
+
++ start test | ram: 16M
+  + binary test-vm_sessions
+  + route | + any-service | + parent
+-
+}
+
+build_boot_image [build_artifacts]
+
+append qemu_args " -nographic"
+
+run_genode_until {test-vm_sessions: PASS.*\n|parent denied.*\n} 120
+
+if {![regexp {test-vm_sessions: PASS} $output]} {
+	puts stderr "Error: test-vm_sessions did not pass"
+	exit 1 }
