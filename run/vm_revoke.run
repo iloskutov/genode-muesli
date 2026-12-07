@@ -1,0 +1,49 @@
+#
+# A vCPU's exit handler revoked while the vCPU runs (test/vm_revoke)
+#
+#   cd build/arm_v8a && make run/vm_revoke KERNEL=hw BOARD=virt_qemu_arm_v8a
+#
+
+assert {[have_spec arm_v8a]}
+assert {[have_spec hw]}
+
+build { core init lib/ld timer test/vm_revoke }
+
+create_boot_directory
+
+install_config {
+config
++ affinity-space | width: 4 | height: 1
+
++ parent-provides
+  + service LOG
+  + service PD
+  + service CPU
+  + service ROM
+  + service IRQ
+  + service IO_MEM
+  + service VM
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start test | caps: 300 | ram: 32M
+  + binary test-vm_revoke
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+-
+}
+
+build_boot_image [build_artifacts]
+
+append qemu_args " -nographic"
+
+run_genode_until {test-vm_revoke: PASS.*\n|Assertion failed.*\n|Kernel panic.*\n} 120
+
+if {![regexp {test-vm_revoke: PASS} $output]} {
+	puts stderr "Error: test-vm_revoke did not pass"
+	exit 1 }
