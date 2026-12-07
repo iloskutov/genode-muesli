@@ -1,0 +1,66 @@
+#
+# A VM guest (smoke) and test/fpu_threads at the same time: once the guest
+# ran on a CPU, the kernel there must still find its FP owner, core's
+# thread creation runs library code with FP registers within the kernel
+#
+#   cd build/arm_v8a && make run/vmm_fpu KERNEL=hw BOARD=virt_qemu_arm_v8a
+#
+
+assert {[have_spec arm_v8a]}
+
+source [genode_dir]/repos/muesli/run/vmm_guest.inc
+
+set test smoke
+
+build [concat {core init lib/ld timer server/log_terminal test/fpu_threads} [vmm_libs]]
+
+create_boot_directory
+vmm_guest_import
+
+install_config [string cat {
+config
++ affinity-space | width: 4 | height: 1
+
++ parent-provides} [vmm_guest_parent_provides] {
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start log_terminal | ram: 2M
+  + provides | + service Terminal
+  + route | + any-service | + parent
+
++ start test | caps: 300 | ram: 8M
+  + binary test-fpu_threads
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+} [vmm_guest_start $test {
+    + virtio_device hvc0 | type: console} {}] {
+-}]
+
+vmm_guest_build $test
+build_boot_image [list {*}[build_artifacts] vm_guest_$test]
+
+append qemu_args " -nographic"
+
+# both end in either order
+run_genode_until "(test-fpu_threads: (PASS|FAIL)|vm_guest $test: PASS).*\n" 300
+set spawn_id [output_spawn_id]
+set all      $output
+foreach pattern [list {test-fpu_threads: (PASS|FAIL)} "vm_guest $test: PASS"] {
+	if {![regexp $pattern $all]} {
+		run_genode_until "$pattern.*\n" 300 $spawn_id
+		append all $output } }
+set output $all
+
+if {![regexp {test-fpu_threads: PASS} $output]} {
+	puts stderr "Error: test-fpu_threads did not pass"
+	exit 1 }
+
+if {![regexp "vm_guest $test: PASS" $output]} {
+	puts stderr "Error: vm_guest $test did not pass"
+	exit 1 }
