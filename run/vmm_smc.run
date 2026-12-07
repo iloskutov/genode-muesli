@@ -1,0 +1,41 @@
+#
+# The VMM of goa-packages runs the bare-metal guest 'smc': its SMC returns
+# NOT_SUPPORTED from the kernel instead of reaching the secure monitor
+#
+#   cd build/arm_v8a && make run/vmm_smc KERNEL=hw BOARD=virt_qemu_arm_v8a
+#
+
+assert {[have_spec arm_v8a]}
+
+source [genode_dir]/repos/muesli/run/vmm_guest.inc
+
+set test smc
+
+build [concat {core init lib/ld timer server/log_terminal} [vmm_libs]]
+
+create_boot_directory
+vmm_guest_import
+
+install_config [string cat {
+config
++ parent-provides} [vmm_guest_parent_provides] {
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start log_terminal | ram: 2M
+  + provides | + service Terminal
+  + route | + any-service | + parent
+} [vmm_guest_start $test {
+    + virtio_device hvc0 | type: console} {}] {
+-}]
+
+vmm_guest_build $test
+build_boot_image [list {*}[build_artifacts] vm_guest_$test]
+
+append qemu_args " -nographic"
+
+vmm_guest_check $test 120
