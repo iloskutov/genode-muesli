@@ -316,6 +316,7 @@ struct Cpu_placer::Main
 	unsigned               _num_samplers { 0 };
 
 	unsigned _period_ms         { 20 };
+	unsigned _cpu_work_permille { 0 };   /* demand of the CPUs on memory */
 
 	/*
 	 * Time counted in periods: no timer call each period. A period that
@@ -353,6 +354,7 @@ struct Cpu_placer::Main
 		unsigned               requested { 0 };
 		unsigned               sent      { 0 };   /* last request reported */
 		unsigned               move_floor_khz { 0 };  /* this period */
+		unsigned               load      { 0 };   /* busiest CPU, permille */
 		bool                   boosted   { false };   /* this placement window */
 	};
 
@@ -361,6 +363,55 @@ struct Cpu_placer::Main
 	Cpufreq::Thermal_tuning _thermal_tuning { };
 
 	Constructible<Expanding_reporter> _request_reporter { };
+
+	/*
+	 * Other DVFS domains of the 'cpufreq' report ('dvfs' nodes), governed
+	 * if the config has a 'dvfs' node of their name, in the config's order:
+	 * with 'load: gpu' by the GPU's busy share (ROM 'gpu_load'), else as a
+	 * follower of the domain 'follows' and, with 'clusters', of the CPU
+	 * clusters (Cpufreq::follow_khz)
+	 */
+	enum { MAX_DVFS = 4 };
+
+	using Domain_name = String<8>;
+
+	struct Dvfs_state
+	{
+		Domain_name      name      { };
+		bool             present   { false };
+		bool             gpu_load  { false };
+		Domain_name      follows   { };
+		bool             clusters  { false };
+		Cpufreq::Limits  limits    { };
+		Cpufreq::Tuning  tuning    { };
+		Cpufreq::Steps   allowed   { };   /* 'step' nodes, none: all */
+		Cpufreq::Cluster info      { };   /* as last reported */
+		Cpufreq::Hold    hold      { };
+		unsigned         requested { 0 };
+		unsigned         sent      { 0 };
+	};
+
+	Dvfs_state _dvfs[MAX_DVFS] { };
+	unsigned   _num_dvfs { 0 };
+
+	Constructible<Attached_rom_dataspace> _gpu_load { };
+
+	unsigned _gpu_permille { 0 };
+	bool     _gpu_load_changed { false };
+
+	void _handle_gpu_load() { _gpu_load_changed = true; }
+
+	Signal_handler<Main> _gpu_load_handler { _env.ep(), *this, &Main::_handle_gpu_load };
+
+	Dvfs_state *_dvfs_of(Domain_name const &name)
+	{
+		for (unsigned i = 0; i < _num_dvfs; i++)
+			if (_dvfs[i].name == name)
+				return &_dvfs[i];
+		return nullptr;
+	}
+
+	bool _govern_dvfs(uint64_t now_ms);
 
 	/* index of the cluster of each CPU, MAX_CLUSTERS if none */
 	unsigned _cluster_index(unsigned cpu) const
@@ -474,8 +525,42 @@ void Cpu_placer::Main::_handle_config()
 	bool govern = false;
 	config.for_each_sub_node("cluster", [&] (Node const &) { govern = true; });
 
+	_num_dvfs = 0;
+	bool gpu_load = false;
+	config.for_each_sub_node("dvfs", [&] (Node const &node) {
+		if (_num_dvfs >= MAX_DVFS) {
+			warning("more than ", unsigned(MAX_DVFS), " 'dvfs' nodes");
+			return;
+		}
+		bool const by_gpu = node.attribute_value("load", Domain_name()) == "gpu";
+
+		Dvfs_state &d = _dvfs[_num_dvfs++];
+		d = Dvfs_state {
+			.name      = node.attribute_value("domain", Domain_name()),
+			.gpu_load  = by_gpu,
+			.follows   = node.attribute_value("follows", Domain_name()),
+			.clusters  = node.attribute_value("clusters", false),
+			.limits    = { .floor_khz   = node.attribute_value("floor_khz",   0U),
+			               .ceiling_khz = node.attribute_value("ceiling_khz", 0U) },
+			.tuning    = {
+				.margin_percent = node.attribute_value("margin_percent", _tuning.margin_percent),
+				.down_hold_ms   = node.attribute_value("down_hold_ms",
+				                                      by_gpu ? _tuning.down_hold_ms : 200U),
+				.jump_percent   = _tuning.jump_percent } };
+		node.for_each_sub_node("step", [&] (Node const &step) {
+			d.allowed.add(step.attribute_value("khz", 0U)); });
+		gpu_load |= d.gpu_load;
+		govern = true;
+	});
+
+	_gpu_load.conditional(gpu_load, _env, "gpu_load");
+	if (_gpu_load.constructed())
+		_gpu_load->sigh(_gpu_load_handler);
+	_gpu_load_changed = true;
+	_gpu_permille     = 0;
+
 	if (govern && !_cpufreq.constructed())
-		warning("'cluster' nodes need cpufreq=\"yes\", clocks not set");
+		warning("'cluster' and 'dvfs' nodes need cpufreq=\"yes\", clocks not set");
 
 	_request_reporter.conditional(govern && _cpufreq.constructed(),
 	                              _env, "cpufreq_request", "cpufreq_request");
@@ -734,6 +819,29 @@ void Cpu_placer::Main::_parse_cpufreq()
 		state.temp_c     = node.attribute_value("temp_c", 0U);
 	});
 
+	for (unsigned i = 0; i < _num_dvfs; i++)
+		_dvfs[i].present = false;
+
+	cpufreq.for_each_sub_node("dvfs", [&] (Node const &node) {
+		Dvfs_state *d = _dvfs_of(node.attribute_value("domain", Domain_name()));
+		if (!d)
+			return;
+		Cpufreq::Cluster domain { };
+		domain.id      = node.attribute_value("id",      0U);
+		domain.khz     = node.attribute_value("khz",     0U);
+		domain.min_khz = node.attribute_value("min_khz", 0U);
+		domain.max_khz = node.attribute_value("max_khz", 0U);
+		node.for_each_sub_node("step", [&] (Node const &step) {
+			unsigned const khz = step.attribute_value("khz", 0U);
+			bool allowed = !d->allowed.valid();
+			for (unsigned i = 0; i < d->allowed.count; i++)
+				allowed |= d->allowed.khz[i] == khz;
+			if (allowed)
+				domain.steps.add(khz); });
+		d->info    = domain;
+		d->present = true;
+	});
+
 	cpufreq.for_each_sub_node("cpu", [&] (Node const &cpu) {
 		unsigned const id   = cpu.attribute_value("cluster", ~0U);
 		unsigned const xpos = cpu.attribute_value("xpos", ~0U);
@@ -802,6 +910,8 @@ void Cpu_placer::Main::_govern_clocks()
 			_classes.ceiling_khz(cpu, limits.ceiling_khz);
 		}
 
+		state.load = load;
+
 		/* a thread just moved here needs its clock now */
 		if (move_floor > limits.floor_khz)
 			limits.floor_khz = min(move_floor, limits.ceiling_khz);
@@ -824,6 +934,9 @@ void Cpu_placer::Main::_govern_clocks()
 			changed = true;
 	}
 
+	if (_govern_dvfs(now_ms))
+		changed = true;
+
 	if (!changed)
 		return;
 
@@ -835,7 +948,94 @@ void Cpu_placer::Main::_govern_clocks()
 				g.node("cluster", [&] {
 					g.attribute("id",  state.id);
 					g.attribute("khz", state.requested); });
-			} });
+			}
+		for (unsigned i = 0; i < _num_dvfs; i++) {
+			Dvfs_state &d = _dvfs[i];
+			if (d.present && d.requested) {
+				d.sent = d.requested;
+				g.node("dvfs", [&] {
+					g.attribute("domain", d.name);
+					g.attribute("khz",    d.requested); });
+			}
+		} });
+}
+
+
+/**
+ * Rates of the other DVFS domains, after the clusters' of this period
+ *
+ * \return true if a request differs from the last one sent
+ */
+bool Cpu_placer::Main::_govern_dvfs(uint64_t const now_ms)
+{
+	if (_gpu_load.constructed() && _gpu_load_changed) {
+		_gpu_load_changed = false;
+		_gpu_load->update();
+		_gpu_permille = _gpu_load->node().attribute_value("permille", 0U);
+	}
+
+	/*
+	 * Demand of the CPUs: the work of the busiest cluster (its clock times
+	 * the load of its busiest CPU) of the largest maximum, averaged over
+	 * about 100 ms. The clock alone kept memory at its top: the little
+	 * cluster reaches its maximum for single busy periods and a boosted
+	 * cluster runs at its ceiling while its threads mostly wait.
+	 */
+	unsigned largest_khz = 0;
+	for (Cluster_state const &c : _clusters)
+		if (c.present)
+			largest_khz = max(largest_khz, c.info.max_khz);
+
+	unsigned work = 0;
+	for (Cluster_state const &c : _clusters)
+		if (c.present && c.governed)
+			work = max(work, Cpufreq::work_permille(c.info.khz, c.load, largest_khz));
+
+	_cpu_work_permille = Cpufreq::smooth(_cpu_work_permille, work,
+	                                     max(1U, 100U/_period_ms));
+	unsigned const cpu_share = _cpu_work_permille;
+
+	bool changed = false;
+
+	for (unsigned i = 0; i < _num_dvfs; i++) {
+
+		Dvfs_state &d = _dvfs[i];
+		if (!d.present || !d.info.usable())
+			continue;
+
+		Cpufreq::Limits limits = d.limits;
+		if (!limits.ceiling_khz)
+			limits.ceiling_khz = d.info.max_khz;
+
+		Cpufreq::Decision decision { };
+
+		if (d.gpu_load)
+			decision = Cpufreq::decide(d.hold, d.info, _gpu_permille, limits,
+			                           d.tuning, now_ms);
+		else {
+			unsigned share = 0;
+
+			if (Dvfs_state const *s = _dvfs_of(d.follows))
+				if (s->present)
+					share = Cpufreq::share_permille(s->info.steps,
+						s->requested ? s->requested : s->info.khz);
+
+			/* the demand is the floor, load 0 lowers only after the hold */
+			unsigned demand = Cpufreq::follow_khz(d.info.steps, share);
+			if (d.clusters)
+				demand = max(demand, Cpufreq::work_khz(d.info.steps, cpu_share));
+			limits.floor_khz = min(max(limits.floor_khz, demand), limits.ceiling_khz);
+
+			decision = Cpufreq::decide(d.hold, d.info, 0, limits, d.tuning, now_ms);
+		}
+
+		if (decision.request)
+			d.requested = decision.khz;
+
+		if (d.requested && d.requested != d.sent)
+			changed = true;
+	}
+	return changed;
 }
 
 
@@ -852,10 +1052,18 @@ void Cpu_placer::Main::_log_load()
 		Node      const &cpufreq;
 		unsigned  const  moves;
 		unsigned  const  requests;
+		int       const  gpu_permille;   /* -1: none */
 
 		void print(Output &out) const
 		{
 			Genode::print(out, "cpu load | moves ", moves, " | requests ", requests);
+
+			if (gpu_permille >= 0)
+				Genode::print(out, " | gpu ", gpu_permille/10, ".", gpu_permille%10, "%");
+
+			cpufreq.for_each_sub_node("dvfs", [&] (Node const &node) {
+				Genode::print(out, " | ", node.attribute_value("domain", Domain_name()),
+				              " ", node.attribute_value("khz", 0U)/1000, " MHz"); });
 
 			for (unsigned cpu = 0; cpu < times.num_cpus(); cpu++) {
 
@@ -878,7 +1086,8 @@ void Cpu_placer::Main::_log_load()
 		}
 	};
 
-	log(Line { _times, _cpufreq.constructed() ? _cpufreq->node() : Node(), _moves, _requests });
+	log(Line { _times, _cpufreq.constructed() ? _cpufreq->node() : Node(), _moves, _requests,
+	           _gpu_load.constructed() ? int(_gpu_permille) : -1 });
 	_moves = 0;
 	_requests = 0;
 }

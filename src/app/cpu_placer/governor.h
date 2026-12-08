@@ -165,6 +165,77 @@ namespace Cpufreq {
 		return { true, step };
 	}
 
+	/**
+	 * Where a rate lies within the steps of its domain, in permille
+	 */
+	inline unsigned share_permille(Steps const &steps, unsigned khz)
+	{
+		unsigned const lo = steps.lowest(), hi = steps.highest();
+		if (hi <= lo || khz <= lo)
+			return 0;
+		if (khz >= hi)
+			return 1000;
+		return unsigned((unsigned long long)(khz - lo)*1000/(hi - lo));
+	}
+
+	/**
+	 * Demand of a CPU cluster on memory: its work, the clock times the busy
+	 * share of its busiest CPU, relative to the largest maximum of the
+	 * clusters, in permille
+	 *
+	 * Linux raises the memory clock from a CPU's clock only while that CPU
+	 * stalls on memory (memlat monitors). Without stall counters, the work
+	 * is the proxy: a cluster that runs at its top clock for one busy burst
+	 * or for a boosted thread that mostly waits is little work.
+	 */
+	inline unsigned work_permille(unsigned khz, unsigned load_permille,
+	                              unsigned largest_khz)
+	{
+		if (!largest_khz)
+			return 0;
+		if (load_permille > 1000)
+			load_permille = 1000;
+		return unsigned((unsigned long long)khz*load_permille/largest_khz);
+	}
+
+	/**
+	 * Step for a work share: the share of the domain's top rate, from 0 as
+	 * the memlat tables of Linux (the little cluster busy at its maximum,
+	 * 632 permille, needs 2028 of 3172 MHz), not from the lowest step
+	 */
+	inline unsigned work_khz(Steps const &steps, unsigned share_permille)
+	{
+		if (share_permille > 1000)
+			share_permille = 1000;
+		return steps.at_least(unsigned((unsigned long long)steps.highest()
+		                               *share_permille/1000));
+	}
+
+	/**
+	 * Moving average over about 'n' periods, so that a single busy period
+	 * does not restart the hold of a follower
+	 */
+	inline unsigned smooth(unsigned average, unsigned value, unsigned n)
+	{
+		if (n < 2)
+			return value;
+		return unsigned(((unsigned long long)average*(n - 1) + value)/n);
+	}
+
+	/**
+	 * Step of a domain that follows others (memory and bus follow the GPU
+	 * and the CPUs, the GPU's L2 the GPU): the same share of its range as
+	 * the most demanding source has of its own
+	 */
+	inline unsigned follow_khz(Steps const &steps, unsigned share_permille)
+	{
+		unsigned const lo = steps.lowest(), hi = steps.highest();
+		if (share_permille > 1000)
+			share_permille = 1000;
+		return steps.at_least(lo + unsigned((unsigned long long)(hi - lo)
+		                                    *share_permille/1000));
+	}
+
 	struct Thermal_tuning
 	{
 		unsigned throttle_c = 85;    /* at or above: the cap goes down */

@@ -98,6 +98,31 @@ Configuration
   ceiling while the driver reports no temperature. Clusters without a node
   keep their clock.
 
+:'dvfs': set the clock of the driver's other DVFS domain 'domain' (memory,
+  bus, GPU), within 'floor_khz' and 'ceiling_khz'. With 'load: gpu' the
+  domain is governed like a cluster by the GPU's busy share, from the ROM
+  'gpu_load' of the GPU driver ('permille'). Else it follows: it takes the
+  same share of its steps' range as the domain 'follows' has of its own
+  and, with 'clusters: yes', at least the same share of its top step as
+  the CPUs' work: the busiest cluster's clock times the load of its
+  busiest CPU, of the largest cluster's maximum, averaged over about
+  100 ms (Linux raises memory only for CPUs that stall on memory; a
+  cluster at its top clock for one busy period is little work). A
+  follower goes up at once and down after 'down_hold_ms' (200). Followers come after their sources.
+  'margin_percent' and 'down_hold_ms' of a 'load: gpu' domain default to
+  the config's. A GPU whose client waits for each job, as the VMM's
+  virgl rendering does, has its time on the frame's critical path: a
+  margin of 500 holds its busy share near 20 %, not near 80 %. 'step'
+  sub-nodes ('khz') restrict a domain to these of the driver's steps, e.g.
+  to switch the memory's clock less often.
+  On GS201 this gives the GPU's L2 and the memory-to-bus maps of the
+  vendor's tables, e.g.
+
+!   + dvfs | domain: g3d   | load: gpu | margin_percent: 500
+!   + dvfs | domain: g3dl2 | follows: g3d
+!   + dvfs | domain: mif   | follows: g3d | clusters: yes
+!   + dvfs | domain: int   | follows: mif
+
 :'sched_trace': read the kernel's context switches (base-hw's ROM
   "sched_trace") each period. A thread that comes in on one CPU at most
   20 us after another one blocked on another CPU was most likely woken by
@@ -123,7 +148,9 @@ Configuration
   since the last line and per CPU its busy share, clock, temperature, and
   busiest thread of the last placement window, e.g.
   "cpu load | moves 2 | requests 5 | 0: 12.5% 574 MHz 41 C init -> timer ep
-  3% | ..." (requests: clock requests sent).
+  3% | ..." (requests: clock requests sent). With 'dvfs' nodes, the GPU's
+  busy share and the domains' clocks come first: "| gpu 31.0% | mif 2028
+  MHz | ...".
 
 Further attributes of 'config': 'verbose', 'up_percent' (80),
 'down_percent' (30), 'saturated_percent' (95), 'hold_periods' (1),
@@ -133,7 +160,8 @@ jump), 'throttle_c' (85), 'restore_c' (75), 'critical_c' (100),
 'thermal_step_ms' (250).
 
 Routes: the ROM 'cpufreq' from the driver's report, the report
-'cpufreq_request' to the driver's ROM of that name.
+'cpufreq_request' to the driver's ROM of that name, with 'load: gpu' the
+ROM 'gpu_load' from the GPU driver's report.
 
 The TRACE session needs an empty label to see all threads, the
 Cpu_control session gives control over all of them:

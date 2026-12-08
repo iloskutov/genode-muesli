@@ -207,6 +207,104 @@ int main()
 		}
 	}
 
+	/* followers, with the steps of GS201's GPU, L2, memory and bus (LOS) */
+	{
+		Steps g3d, l2, mif, bus;
+		for (unsigned r : { 202000u, 251000u, 302000u, 351000u, 400000u, 434000u,
+		                    471000u, 510000u, 572000u, 633000u, 701000u, 762000u,
+		                    848000u })
+			g3d.add(r);
+		for (unsigned r : { 302000u, 470000u, 603000u, 750000u, 885000u, 996000u })
+			l2.add(r);
+		for (unsigned r : { 421000u, 546000u, 676000u, 845000u, 1014000u, 1352000u,
+		                    1539000u, 1716000u, 2028000u, 2288000u, 2535000u,
+		                    2730000u, 3172000u })
+			mif.add(r);
+		for (unsigned r : { 100000u, 155000u, 200000u, 267000u, 332000u, 400000u,
+		                    465000u, 533000u })
+			bus.add(r);
+
+		CHECK(share_permille(g3d, 202000) == 0 && share_permille(g3d, 848000) == 1000);
+		CHECK(share_permille(g3d, 100000) == 0 && share_permille(g3d, 999000) == 1000);
+		CHECK(share_permille(Steps(), 400000) == 0);
+
+		/* the L2 as in the GPU's table of LOS */
+		CHECK(follow_khz(l2, share_permille(g3d, 202000)) == 302000);
+		CHECK(follow_khz(l2, share_permille(g3d, 400000)) == 603000);
+		CHECK(follow_khz(l2, share_permille(g3d, 572000)) == 750000);
+		CHECK(follow_khz(l2, share_permille(g3d, 848000)) == 996000);
+
+		/* the bus near LOS's 'mif_int_map', never below it */
+		CHECK(follow_khz(bus, share_permille(mif, 421000))  == 100000);
+		CHECK(follow_khz(bus, share_permille(mif, 1014000)) == 200000);
+		CHECK(follow_khz(bus, share_permille(mif, 2028000)) == 400000);
+		CHECK(follow_khz(bus, share_permille(mif, 3172000)) == 533000);
+
+		/* a cluster at 1803 of 2850 MHz: memory near LOS's 2028 MHz */
+		CHECK(follow_khz(mif, 1803000ULL*1000/2850000) == 2288000);
+		CHECK(follow_khz(mif, 0) == 421000 && follow_khz(mif, 1500) == 3172000);
+
+		/* a follower: up at once, down after its hold */
+		Cluster m; m.id = 0; m.khz = 1014000; m.min_khz = 421000;
+		m.max_khz = 3172000; m.steps = mif;
+		Tuning const hold200 { 125, 200 };
+		Hold hold;
+		CHECK(decide(hold, m, 0, { 2028000, 0 }, hold200, 0).khz == 2028000);
+		m.khz = 2028000;
+		CHECK(decide(hold, m, 0, { 1014000, 0 }, hold200, 100).khz == 2028000);
+		CHECK(decide(hold, m, 0, { 1014000, 0 }, hold200, 299).khz == 2028000);
+		CHECK(decide(hold, m, 0, { 1014000, 0 }, hold200, 300).khz == 1014000);
+	}
+
+	/* memory follows the work of the CPUs, not their clocks */
+	{
+		Steps mif;
+		for (unsigned r : { 421000u, 1014000u, 2028000u, 3172000u })
+			mif.add(r);
+
+		CHECK(work_permille(1803000, 1000, 2850000) == 632);
+		CHECK(work_permille(1803000, 100, 2850000) == 63);
+		CHECK(work_permille(2850000, 2000, 2850000) == 1000);
+		CHECK(work_permille(1000000, 500, 0) == 0);
+		CHECK(smooth(0, 1000, 5) == 200 && smooth(200, 0, 5) == 160);
+		CHECK(smooth(7, 1000, 1) == 1000);
+
+		/* as LOS's memlat table of the little cluster at 1803 MHz */
+		CHECK(work_khz(mif, work_permille(1803000, 1000, 2850000)) == 2028000);
+		CHECK(work_khz(mif, 1000) == 3172000 && work_khz(mif, 0) == 421000);
+		CHECK(work_khz(mif, work_permille(300000, 150, 2850000)) == 421000);
+
+		/*
+		 * Idle: the little cluster at 300 MHz and 15 % busy. Memory leaves
+		 * 3172 MHz after the hold and goes to the lowest step. One period
+		 * in fifty at its maximum and 95 % busy keeps it at most at 1014.
+		 */
+		Cluster m; m.id = 0; m.khz = 3172000; m.min_khz = 421000;
+		m.max_khz = 3172000; m.steps = mif;
+		Tuning const hold1s { 125, 1000 };
+		Hold hold;
+		unsigned avg = 0;
+		auto period = [&] (unsigned w, unsigned long long ms) {
+			avg = smooth(avg, w, 5);
+			Decision const d = decide(hold, m, 0, { work_khz(mif, avg), 0 },
+			                          hold1s, ms);
+			if (d.request) m.khz = d.khz;
+		};
+		for (unsigned p = 0; p < 100; p++)
+			period(work_permille(300000, 150, 2850000), p*20ULL);
+		CHECK(m.khz == 421000);
+
+		for (unsigned p = 100; p < 300; p++)
+			period(p % 50 == 25 ? work_permille(1803000, 950, 2850000)
+			                    : work_permille(300000, 150, 2850000), p*20ULL);
+		CHECK(m.khz <= 1014000);
+
+		/* the big cluster busy at its top: memory at its top within 100 ms */
+		for (unsigned p = 300; p < 305; p++)
+			period(work_permille(2850000, 1000, 2850000), p*20ULL);
+		CHECK(m.khz == 3172000);
+	}
+
 	std::printf("%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
 }
