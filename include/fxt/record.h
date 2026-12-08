@@ -54,6 +54,7 @@ namespace Fxt {
 		ARG_INT32  = 1,
 		ARG_UINT64 = 4,
 		ARG_DOUBLE = 5,
+		ARG_STRING = 6,
 		ARG_KOID   = 8,
 
 		OBJ_PROCESS = 1,
@@ -130,47 +131,66 @@ struct Fxt::Writer
 	struct Arg
 	{
 		char const *name;
-		uint64_t    type;    /* ARG_UINT64, ARG_DOUBLE, ARG_KOID */
+		uint64_t    type;    /* ARG_UINT64, ARG_DOUBLE, ARG_KOID, ARG_STRING */
 		uint64_t    value;   /* bits of the double for ARG_DOUBLE */
 		uint64_t    name_index = 0;   /* in place of 'name' */
+
+		/* inline value of ARG_STRING, 'name' of 'name_len' bytes */
+		char const *str      = nullptr;
+		size_t      str_len  = 0;
+		size_t      name_len = 0;
 	};
 
-	static size_t arg_name_len(Arg const &a) {
-		return a.name_index ? 0 : length(a.name, 32); }
+	static size_t arg_name_len(Arg const &a)
+	{
+		if (a.name_index) return 0;
+		return a.name_len ? a.name_len : length(a.name, 32);
+	}
 
-	static uint64_t arg_words(Arg const &a) {
-		return 2 + words(arg_name_len(a)); }
+	static uint64_t arg_words(Arg const &a)
+	{
+		uint64_t const value = (a.type == ARG_STRING) ? words(a.str_len) : 1;
+		return 1 + words(arg_name_len(a)) + value;
+	}
 
 	void arg(Arg const &a)
 	{
 		size_t const len = arg_name_len(a);
-		word(a.type | arg_words(a) << 4 | string_ref(a.name_index, len) << 16);
+		bool   const str = (a.type == ARG_STRING);
+		word(a.type | arg_words(a) << 4 | string_ref(a.name_index, len) << 16
+		     | (str ? inline_ref(a.str_len) << 32 : 0));
 		string(a.name, len);
-		word(a.value);
+		if (str) string(a.str, a.str_len);
+		else     word(a.value);
 	}
 
-	static size_t event_size(size_t name_len, Arg const *a, bool counter)
+	static size_t event_size(size_t name_len, Arg const *a, bool counter,
+	                         unsigned nargs = 1)
 	{
-		return 8*(4 + words(name_len) + (a ? arg_words(*a) : 0) + (counter ? 1 : 0));
+		uint64_t n = 0;
+		for (unsigned i = 0; a && i < nargs; i++) n += arg_words(a[i]);
+		return 8*(4 + words(name_len) + n + (counter ? 1 : 0));
 	}
 
 	/**
-	 * Event with an inline thread, no category, a name, and up to one
-	 * argument; with 'name_index', 'name_len' is 0
+	 * Event with an inline thread, no category, a name, and 'nargs'
+	 * arguments 'a' (at most 15); with 'name_index', 'name_len' is 0
 	 */
 	void event(uint64_t type, uint64_t time, uint64_t pid, uint64_t tid,
 	           char const *name, size_t name_len, Arg const *a = nullptr,
-	           uint64_t counter_id = 0, uint64_t name_index = 0)
+	           uint64_t counter_id = 0, uint64_t name_index = 0,
+	           unsigned nargs = 1)
 	{
-		bool const counter = (type == EVENT_COUNTER);
-		word(RECORD_EVENT | (event_size(name_len, a, counter) / 8) << 4
-		     | type << 16 | uint64_t(a ? 1 : 0) << 20
+		bool     const counter = (type == EVENT_COUNTER);
+		unsigned const n       = a ? (nargs > 15 ? 15 : nargs) : 0;
+		word(RECORD_EVENT | (event_size(name_len, a, counter, n) / 8) << 4
+		     | type << 16 | uint64_t(n) << 20
 		     | string_ref(name_index, name_len) << 48);
 		word(time);
 		word(pid);
 		word(tid);
 		string(name, name_len);
-		if (a) arg(*a);
+		for (unsigned i = 0; i < n; i++) arg(a[i]);
 		if (counter) word(counter_id);
 	}
 

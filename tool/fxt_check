@@ -9,7 +9,8 @@
 """Summarize an FXT file of fxt_trace and check its structure.
 
     fxt_check <file.fxt> [<process> | !<process> | %<process> | =<process>
-                          | -<process>[:<max>] ...]
+                          | -<process>[:<max>] | +<process>/<event>/<arg>=<value>
+                          | #<counter>:<arg> ...]
 
 Checks the magic number, that every record fits in the file, that every
 event has a named thread of a named process, and that the durations of
@@ -17,7 +18,9 @@ each thread are balanced (an end may come first: tracing started within
 a call). Each <process> must appear with at least one duration, each
 !<process> with no event but counters, each %<process> with a thread in
 context switches, each =<process> with the counters ram and caps, each -<process> with
-at most <max> (default 0) context switches to its threads, a <process>
+at most <max> (default 0) context switches to its threads, each +<process>/<event>/<arg>=<value> with an event of that name and
+argument, each #<counter>:<arg> with a counter of that name and argument in
+any process, a <process>
 ending in '*' standing for all processes whose names begin so. Context switches must name known threads, an idle side
 carries an Int32 weight argument. A string index must be defined by a
 string record before its use. Prints the length of the trace, the number of records and events, and the
@@ -52,6 +55,33 @@ def string(data, pos, ref):
     return data[pos:pos + n].decode("utf-8", "replace"), (n + 7) // 8 * 8
 
 
+def event_args(data, pos, nargs, end):
+    """Arguments of an event at 'pos' as a dict name -> value"""
+    args = {}
+    for _ in range(nargs):
+        if pos + 8 > end:
+            fail(f"argument at {pos} beyond its record")
+        h = struct.unpack_from("<Q", data, pos)[0]
+        atype, size = h & 0xf, (h >> 4) & 0xfff
+        if size == 0 or pos + 8 * size > end:
+            fail(f"argument at {pos} with size {size} beyond its record")
+        name, n = string(data, pos + 8, (h >> 16) & 0xffff)
+        value_pos = pos + 8 + n
+        if atype == 1:
+            value = h >> 32
+        elif atype in (4, 8):
+            value = struct.unpack_from("<Q", data, value_pos)[0]
+        elif atype == 5:
+            value = struct.unpack_from("<d", data, value_pos)[0]
+        elif atype == 6:
+            value, _ = string(data, value_pos, (h >> 32) & 0xffff)
+        else:
+            value = None
+        args[name] = value
+        pos += 8 * size
+    return args
+
+
 def main():
     if len(sys.argv) < 2:
         fail(__doc__)
@@ -67,6 +97,8 @@ def main():
     records = Counter()
     events = defaultdict(Counter)        # process koid -> event type -> count
     counters = defaultdict(set)          # process koid -> counter names
+    counter_args = set()                 # (counter name, argument name)
+    event_values = set()                 # (process koid, event, arg, str(value))
     depth = defaultdict(int)             # thread koid -> open durations
     unmatched_ends = 0
     switches = Counter()                 # cpu -> context switches
@@ -119,7 +151,12 @@ def main():
                 fail(f"event of unnamed process {pid}")
             if tid not in names and tid != pid:
                 fail(f"event of unnamed thread {tid}")
-            name, _ = string(data, body + 24, (header >> 48) & 0xffff)
+            name, n = string(data, body + 24, (header >> 48) & 0xffff)
+            args = event_args(data, body + 24 + n, (header >> 20) & 0xf, pos + 8 * size)
+            for aname, value in args.items():
+                event_values.add((pid, name, aname, str(value)))
+                if etype == 1:
+                    counter_args.add((name, aname))
             first = ts if first is None else min(first, ts)
             last = ts if last is None else max(last, ts)
             events[pid][etype] += 1
@@ -180,6 +217,18 @@ def main():
         return name.startswith(pattern[:-1]) if pattern.endswith("*") else name == pattern
 
     for want in wanted:
+        if want.startswith("+"):
+            process, event, arg = want[1:].split("/", 2)
+            aname, _, value = arg.partition("=")
+            pids = {p for p, n in names.items() if n == process}
+            if not any((p, event, aname, value) in event_values for p in pids):
+                fail(f"no event '{event}' of '{process}' with {aname}={value}")
+            continue
+        if want.startswith("#"):
+            cname, _, aname = want[1:].rpartition(":")
+            if (cname, aname) not in counter_args:
+                fail(f"no counter '{cname}' with argument '{aname}'")
+            continue
         if want.startswith("-"):
             pattern, _, limit = want[1:].partition(":")
             limit = int(limit or 0)

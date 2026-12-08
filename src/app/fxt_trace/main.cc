@@ -7,7 +7,10 @@
  * kernel's and its own) with the trace policy 'fxt', which
  * writes FXT events (RPCs, signals, checkpoints) into each thread's trace
  * buffer. Events that a thread wrote over before they were copied appear
- * as an instant event "lost events" on that thread.
+ * as an instant event "lost events" on that thread. Text of
+ * 'Genode::trace' becomes an instant event too, with the arguments of
+ * its "name, key: value, ..." (include/fxt/text.h), as the policy makes
+ * them of a checkpoint's name.
  * Every 'period_ms' it copies the events of all buffers into the file
  * /trace/<n>.fxt, the names of events, counters and arguments as indices
  * into the file's string table, and samples the execution time of every thread, also of
@@ -29,7 +32,12 @@
  * name, which a trace subject of the same label and name resolves. Two
  * threads of the same name in one component appear as one, threads without
  * a subject (e.g. vCPUs) as "unknown". Records that the kernel wrote over
- * before they were copied are counted in the log.
+ * before they were copied are counted in the log. With the ROM's version
+ * 2, also the counters of the kernel per CPU and second, as counters
+ * "cpu<n> kernel" (syscalls, irqs, exceptions, vm_exits, time_calls,
+ * ipc_calls, ipc_calls_remote, ipc_helping, lock_acquired, lock_contended,
+ * lock_wait_us, cache_calls, cache_bytes), and the 'Kernel::time()' calls
+ * of each thread per second (time_calls).
  *
  *   config | period_ms: 100 | buffer: 64K | trace_ram: 32M | arg_buffer: 128K
  *          | processes: | max_size: 256M | keep: 5 | threads: yes
@@ -74,6 +82,7 @@
 #include <base/heap.h>
 #include <dataspace/client.h>
 #include <fxt/record.h>
+#include <fxt/text.h>
 #include <hash/fnv.h>
 #include <os/vfs.h>
 #include <rom_session/connection.h>
@@ -352,6 +361,8 @@ struct Fxt_trace::Main
 
 		unsigned long long lost = 0;   /* lost entries counted so far */
 
+		uint64_t last_time = 0;        /* of its last event copied */
+
 		uint64_t total = 0, used = 0;
 		unsigned cpu   = 0;
 		bool     fresh = true, seen = true, dead = false;
@@ -569,12 +580,58 @@ struct Fxt_trace::Main
 
 			size_t const len = e.length();
 			char const * const src = e.data();
-			if (!_valid(src, len))
-				continue;
-
-			_copy_event(t, src, len);
+			if (_valid(src, len))
+				_copy_event(t, src, len);
+			else
+				_text_event(t, src, len);
 		}
 		t.cursor = e;
+	}
+
+	/*
+	 * Text of 'Genode::trace', which the thread writes into its buffer
+	 * without the policy, as an instant event with the arguments of the
+	 * text (include/fxt/text.h). The text begins with 'Trace::timestamp()',
+	 * the CPU's cycle counter on arm64, of no use as a time: it becomes the
+	 * argument 'timestamp', and the event takes the time of the thread's
+	 * event before, or the current one.
+	 */
+	void _text_event(Thread &t, char const *src, size_t len)
+	{
+		size_t digits = 0;
+		while (digits < len && src[digits] >= '0' && src[digits] <= '9')
+			digits++;
+		uint64_t timestamp = 0;
+		bool const stamped = digits && digits + 2 <= len && src[digits] == ':'
+		                  && src[digits + 1] == ' '
+		                  && Fxt::text_number(src, digits, timestamp);
+		if (stamped) {
+			src += digits + 2;
+			len -= digits + 2;
+		}
+
+		while (len && (src[len - 1] == '\n' || src[len - 1] == 0))
+			len--;
+		if (!len || len > Fxt::MAX_TEXT)
+			return;
+		for (size_t i = 0; i < len; i++)
+			if ((unsigned char)src[i] < 0x20 && src[i] != '\t')
+				return;
+
+		Fxt::Writer::Arg args[15] { };
+		size_t name_len = 0;
+		unsigned n = Fxt::text_args(src, len, name_len, args, 14);
+		if (stamped)
+			args[n++] = { "timestamp", Fxt::ARG_UINT64, timestamp };
+
+		uint64_t const name_index = _string(src, name_len);
+		size_t   const inline_len = name_index ? 0 : name_len;
+		uint64_t const time       = t.last_time ? t.last_time : Fxt::ticks();
+
+		Fxt::Writer w = _writer(Fxt::Writer::event_size(inline_len, args, false, n));
+		w.event(Fxt::EVENT_INSTANT, time, t.process.koid, t.koid, src,
+		        inline_len, args, 0, name_index, n);
+		_commit(w);
 	}
 
 	/*
@@ -603,6 +660,7 @@ struct Fxt_trace::Main
 
 		uint64_t const header   = word_at(0);
 		uint64_t const name_ref = (header >> 48) & 0xffff;
+		t.last_time = word_at(8);
 		unsigned const nargs    = (header >> 20) & 0xf;
 		if (!(name_ref & 0x8000))
 			return verbatim();
@@ -815,6 +873,15 @@ struct Fxt_trace::Main
 	Sched_record *_sched_copy    = nullptr;
 	uint64_t      _sched_lost    = 0;
 
+	/* 'Kernel::time()' calls per id since the last period (version 2) */
+	uint32_t     *_sched_id_time_calls = nullptr;
+
+	using Kernel_counters = Cpu_control::Sched_trace::Counters;
+
+	Kernel_counters const *_kernel_counters = nullptr;   /* of CPU 0 */
+	Kernel_counters        _counters_last[MAX_CPUS] { };
+	uint64_t               _counters_time = 0;
+
 	enum : uint64_t { UNKNOWN_THREAD_KOID = THREAD_KOID_BASE - 1 };
 
 	bool _unknown_named = false;
@@ -844,7 +911,8 @@ struct Fxt_trace::Main
 		_sched_rom.construct(_env, "sched_trace");
 		Sched_header const &h = *_sched_rom->local_addr<Sched_header>();
 
-		if (h.magic != Cpu_control::Sched_trace::MAGIC || h.version != Cpu_control::Sched_trace::VERSION
+		if (h.magic != Cpu_control::Sched_trace::MAGIC || h.version < 1
+		 || h.version > Cpu_control::Sched_trace::VERSION
 		 || !h.cpus || h.cpus > MAX_CPUS || !h.records
 		 || h.rings_offset + h.ring_size*h.cpus > _sched_rom->size()
 		 || h.counter_hz != Fxt::ticks_per_second()) {
@@ -856,9 +924,77 @@ struct Fxt_trace::Main
 		_sched_id_key  = new (_heap) uint64_t[h.max_ids] { };
 		_sched_id_koid = new (_heap) uint64_t[h.max_ids] { };
 		_sched_copy    = new (_heap) Sched_record[h.records];
+		_sched_id_time_calls = new (_heap) uint32_t[h.max_ids] { };
 
 		for (unsigned cpu = 0; cpu < h.cpus; cpu++)
 			_sched_tail[cpu] = _sched_ring(cpu).head;
+
+		if (h.version >= 2 && h.counters_offset
+		 && h.counters_offset + sizeof(Kernel_counters)*h.cpus <= _sched_rom->size())
+			_kernel_counters = (Kernel_counters const *)((char const *)&h + h.counters_offset);
+	}
+
+	/*
+	 * The kernel's counters of each CPU, per second of the period
+	 */
+	void _write_kernel_counters()
+	{
+		if (!_kernel_counters)
+			return;
+
+		uint64_t const now = Fxt::ticks();
+		double   const seconds = double(now - _counters_time)
+		                       / double(Fxt::ticks_per_second());
+		bool     const first = !_counters_time;
+		_counters_time = now;
+
+		struct Name { char const *name; uint64_t Kernel_counters::*value; };
+		static Name const names[] = {
+			{ "syscalls",         &Kernel_counters::syscalls },
+			{ "irqs",             &Kernel_counters::irqs },
+			{ "exceptions",       &Kernel_counters::exceptions },
+			{ "vm_exits",         &Kernel_counters::vm_exits },
+			{ "time_calls",       &Kernel_counters::time_calls },
+			{ "ipc_calls",        &Kernel_counters::ipc_calls },
+			{ "ipc_calls_remote", &Kernel_counters::ipc_calls_remote },
+			{ "ipc_helping",      &Kernel_counters::ipc_helping },
+			{ "lock_acquired",    &Kernel_counters::lock_acquired },
+			{ "lock_contended",   &Kernel_counters::lock_contended },
+			{ "cache_calls",      &Kernel_counters::cache_calls },
+			{ "cache_bytes",      &Kernel_counters::cache_bytes },
+		};
+
+		for (unsigned cpu = 0; cpu < _sched->cpus; cpu++) {
+			Kernel_counters const c = _kernel_counters[cpu];
+			Kernel_counters &last = _counters_last[cpu];
+
+			if (!first && seconds > 0) {
+				String<16> const name("cpu", cpu, " kernel");
+				for (Name const &n : names)
+					_counter(CPUS_KOID, CPUS_KOID, name.string(), n.name,
+					         double(c.*n.value - last.*n.value)/seconds, 0, now);
+
+				/* microseconds waited for the lock, per second */
+				_counter(CPUS_KOID, CPUS_KOID, name.string(), "lock_wait_us",
+				         1e6*double(c.lock_wait_ticks - last.lock_wait_ticks)
+				         / double(_sched->counter_hz)/seconds, 0, now);
+			}
+			last = c;
+		}
+
+		/* 'Kernel::time()' calls of each thread */
+		for (unsigned id = 0; !first && seconds > 0 && id < _sched->max_ids; id++) {
+			uint32_t &calls = _sched_id_time_calls[id];
+			if (!calls)
+				continue;
+			for (Thread *t = _threads_list.first(); t; t = t->next())
+				if (t->koid == _sched_id_koid[id]) {
+					_counter(t->process.koid, t->koid, t->name.string(),
+					         "time_calls", calls/seconds, t->koid, now);
+					break;
+				}
+			calls = 0;
+		}
 	}
 
 	uint64_t _unknown_koid()
@@ -959,6 +1095,9 @@ struct Fxt_trace::Main
 				Sched_record const &r = _sched_copy[i];
 				bool out_idle = false, in_idle = false;
 				uint64_t const out = _sched_koid(cpu, r.out_id, out_idle);
+
+				if (r.out_time_calls && r.out_id < _sched->max_ids)
+					_sched_id_time_calls[r.out_id] += r.out_time_calls;
 				uint64_t const in  = _sched_koid(cpu, r.in_id,  in_idle);
 
 				Fxt::Writer w = _writer(Fxt::Writer::context_switch_size(out_idle, in_idle, indexed));
@@ -981,6 +1120,7 @@ struct Fxt_trace::Main
 
 	void _copy_sched() { }
 	void _name_unknown() { }
+	void _write_kernel_counters() { }
 #endif
 
 	/*
@@ -1134,6 +1274,7 @@ struct Fxt_trace::Main
 		_sample_subjects();
 		_copy_events();
 		_copy_sched();
+		_write_kernel_counters();
 		_write_counters();
 		_write_cpufreq();
 		_remove_vanished();

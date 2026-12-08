@@ -9,7 +9,10 @@
 # checks it with tool/fxt_check: events of dummy_a and the timer, none of
 # dummy_b, and context switches to threads of both dummies, which only
 # the kernel's keys and the trace subjects can name. dummy_b runs on CPU 1,
-# so the context switches come from two CPUs.
+# so the context switches come from two CPUs. 'fxt_events' writes a
+# checkpoint and a 'Genode::trace' text with debug info, which must come
+# out as events with their arguments. The kernel's counters per CPU and
+# the 'Kernel::time()' calls of the timer's thread must be there too.
 #
 #   cd build/arm_v8a && make run/fxt_trace_qemu KERNEL=hw BOARD=virt_qemu_arm_v8a
 #
@@ -17,7 +20,7 @@
 assert {[have_spec hw]}
 
 build { core init timer lib/ld lib/vfs server/vfs app/fxt_trace
-        trace/policy/fxt app/dummy test/file_dump }
+        trace/policy/fxt app/dummy test/file_dump test/fxt_events }
 
 create_boot_directory
 
@@ -50,7 +53,7 @@ config
   + route | + any-service | + parent
 
 + start fxt_trace | caps: 300 | ram: 24M
-  + config | period_ms: 100 | processes: dummy_a, init -> timer | trace_ram: 4M
+  + config | period_ms: 100 | processes: dummy_a, init -> timer, fxt_events | trace_ram: 4M
            | sched: yes | max_size: 96K
     + vfs | + fs
   + route
@@ -67,6 +70,12 @@ config
     + service File_system | + child ram_fs
     + service Timer       | + child timer
     + any-service         | + parent
+
++ start fxt_events
+  + binary test-fxt_events
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
 } [fxt_dummy dummy_a] [fxt_dummy dummy_b 1] {-
 }]
 
@@ -99,7 +108,15 @@ puts -nonewline $fd $data
 close $fd
 
 set result [fxt_check $file "init -> dummy_a" "init -> timer" "!init -> dummy_b" \
-                           "%init -> dummy_a" "%init -> dummy_b"]
+                           "%init -> dummy_a" "%init -> dummy_b" \
+                           "+init -> fxt_events/vcpu exit/ec=22" \
+                           "+init -> fxt_events/vcpu exit/ip=16384" \
+                           "+init -> fxt_events/vcpu exit/mode=el1" \
+                           "+init -> fxt_events/vcpu exit/data=7" \
+                           "+init -> fxt_events/vcpu exit/addr=4096" \
+                           "+init -> fxt_events/plain/count=3" \
+                           "#cpu0 kernel:syscalls" "#cpu0 kernel:lock_wait_us" \
+                           "#cpu1 kernel:ipc_calls_remote" "#ep:time_calls"]
 
 if {![regexp {context switches: cpu0 [0-9]+, cpu1 [0-9]+} $result]} {
 	puts stderr "Error: no context switches of CPU 1"
