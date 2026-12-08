@@ -22,7 +22,11 @@
  * of a driver or a vCPU waits on each hop of a request, its busy share stays
  * low at any clock (Linux boosts for I/O wait). No session of another
  * component goes through the placer. Optionally it reports the load of
- * each CPU and its busiest threads per placement ('cpu_load').
+ * each CPU and its busiest threads per placement ('cpu_load'). With
+ * 'sched_trace: yes' it reads the kernel's context switches (base-hw's
+ * ROM "sched_trace") each period and gives each thread the partner it
+ * hands work to across CPUs most often, at least 'partner_per_s' (1000)
+ * times per second (handoffs.h, performance.h).
  */
 
 /*
@@ -40,14 +44,132 @@
 #include <cpu_control_session/cpu_stats.h>
 
 #include "governor.h"
+#include "handoffs.h"
 #include "performance.h"
 #include "threads.h"
 
 namespace Cpu_placer {
 	struct Sampler;
 	struct Idle_view;
+	struct Handoff_view;
 	struct Main;
 }
+
+
+/**
+ * Handoffs across CPUs from the kernel's context switches, counted until
+ * 'counts.clear()'
+ */
+struct Cpu_placer::Handoff_view : Noncopyable
+{
+	using Header = Cpu_control::Sched_trace::Header;
+	using Ring   = Cpu_control::Sched_trace::Ring;
+
+	enum { MAX_CPUS = Handoff_detector::MAX_CPUS, MAX_NEW = 8192 };
+
+	Attached_rom_dataspace _rom;
+	Allocator             &_alloc;
+
+	Header const *_header = nullptr;
+	Sched_record *_copy   = nullptr;    /* MAX_NEW records */
+	uint64_t      _tail[MAX_CPUS] { };
+
+	Handoff_detector _detector { 0 };
+
+	Handoff_counts counts { };
+	uint64_t       lost   { 0 };       /* records not read in time */
+
+	Ring const &_ring(unsigned cpu) const {
+		return *(Ring const *)((char const *)_header + _header->rings_offset
+		                       + cpu*_header->ring_size); }
+
+	Handoff_view(Handoff_view const &) = delete;
+	Handoff_view &operator = (Handoff_view const &) = delete;
+
+	Handoff_view(Env &env, Allocator &alloc) : _rom(env, "sched_trace"), _alloc(alloc)
+	{
+		Header const &h = *_rom.local_addr<Header>();
+		if (h.magic != Cpu_control::Sched_trace::MAGIC || h.version < 1
+		 || !h.records || !h.cpus || h.cpus > MAX_CPUS || !h.counter_hz
+		 || h.keys_offset  + sizeof(uint64_t)*h.max_ids > _rom.size()
+		 || h.rings_offset + h.ring_size*h.cpus         > _rom.size()) {
+			warning("ROM 'sched_trace' not usable, no partners");
+			return;
+		}
+		_header = &h;
+		_copy   = (Sched_record *)alloc.alloc(sizeof(Sched_record)*MAX_NEW);
+		_detector.window = h.counter_hz/50000;   /* 20 us */
+
+		for (unsigned cpu = 0; cpu < h.cpus; cpu++)
+			_tail[cpu] = _ring(cpu).head;
+	}
+
+	~Handoff_view()
+	{
+		if (_copy)
+			_alloc.free(_copy, sizeof(Sched_record)*MAX_NEW);
+	}
+
+	bool valid() const { return _header != nullptr; }
+
+	/**
+	 * Key of the thread of id 'id' (see 'Sched_trace::key'), 0 if none
+	 */
+	uint64_t key(uint16_t id) const
+	{
+		if (!_header || id >= _header->max_ids)
+			return 0;
+		return ((uint64_t const *)((char const *)_header + _header->keys_offset))[id];
+	}
+
+	/**
+	 * Count the handoffs of the records since the last call
+	 */
+	void update()
+	{
+		if (!_header)
+			return;
+
+		unsigned const cpus  = _header->cpus;
+		uint64_t const n_max = _header->records;
+		uint64_t const share = min(n_max, uint64_t(MAX_NEW/cpus));
+
+		Sched_record const *segment[MAX_CPUS] { };
+		unsigned            n      [MAX_CPUS] { };
+		Sched_record       *dst = _copy;
+
+		for (unsigned cpu = 0; cpu < cpus; cpu++) {
+			Ring const &ring = _ring(cpu);
+			uint64_t   &tail = _tail[cpu];
+
+			uint64_t const head = ring.head;
+			__atomic_thread_fence(__ATOMIC_ACQUIRE);
+
+			if (head - tail > share) {
+				lost += head - tail - share;
+				tail  = head - share;
+			}
+			uint64_t const count = head - tail;
+			for (uint64_t i = 0; i < count; i++)
+				dst[i] = ring.records[(tail + i) % n_max];
+
+			/* records the kernel wrote over while copied, at the start */
+			__atomic_thread_fence(__ATOMIC_ACQUIRE);
+			uint64_t const head_after = ring.head;
+			uint64_t skip = 0;
+			while (skip < count && tail + skip + n_max <= head_after)
+				skip++;
+
+			segment[cpu] = dst + skip;
+			n[cpu]       = unsigned(count - skip);
+			dst  += count;
+			tail  = head;
+		}
+
+		for_each_merged(segment, n, cpus, [&] (unsigned cpu, Sched_record const &r) {
+			_detector.record(cpu, r, counts); });
+	}
+};
 
 
 /**
@@ -185,6 +307,9 @@ struct Cpu_placer::Main
 
 	Constructible<Attached_rom_dataspace> _cpufreq       { };
 	Constructible<Expanding_reporter>     _load_reporter { };
+	Constructible<Handoff_view>           _handoffs      { };
+
+	unsigned _partner_per_s { 1000 };
 
 	Semaphore             _sampled { };
 	Constructible<Sampler> _samplers[MAX_SAMPLERS] { };
@@ -265,7 +390,10 @@ struct Cpu_placer::Main
 	Performance::Platform _platform { };
 	Performance::Thread   _perf    [MAX_THREADS] { };
 	Threads::Entry       *_entries [MAX_THREADS] { };
+	unsigned              _handoff_count [MAX_THREADS] { };  /* with the partner */
 	bool                  _too_many { false };  /* reported once */
+
+	void _find_partners(unsigned count);
 
 	Signal_handler<Main> _config_handler { _env.ep(), *this, &Main::_handle_config };
 	Signal_handler<Main> _period_handler { _env.ep(), *this, &Main::_handle_period };
@@ -321,6 +449,9 @@ void Cpu_placer::Main::_handle_config()
 	_load_threads      = config.attribute_value("load_report_threads", 3U);
 	_load_log_ms       = config.attribute_value("load_log_ms", 0U);
 	_boost_permille    = config.attribute_value("boost_percent", 2U)*10;
+
+	_handoffs.conditional(config.attribute_value("sched_trace", false), _env, _heap);
+	_partner_per_s = config.attribute_value("partner_per_s", 1000U);
 
 	_cpufreq.conditional(config.attribute_value("cpufreq", false), _env, "cpufreq");
 	if (_cpufreq.constructed())
@@ -512,6 +643,10 @@ void Cpu_placer::Main::_plan()
 			if (_classes.allowed(e.group, k))
 				allowed |= 1u << k;
 
+		/* the thread's own classes narrow its group's, if they leave any */
+		if (allowed & e.classes)
+			allowed &= e.classes;
+
 		_entries[count] = &e;
 		_perf[count] = {
 			.cpu             = e.cpu,
@@ -536,6 +671,8 @@ void Cpu_placer::Main::_plan()
 		_perf[i].leader = (_entries[i]->follow && leader != i)
 		                ? leader : Performance::Thread::NO_LEADER;
 	}
+
+	_find_partners(count);
 
 	decide(_params, _platform, _perf, count);
 
@@ -747,6 +884,93 @@ void Cpu_placer::Main::_log_load()
 }
 
 
+/*
+ * Partner of each thread: the one it handed work to across CPUs most often
+ * in the placement window, at least 'partner_per_s' times per second
+ *
+ * Partners on one CPU hand work to each other there, by helping, which
+ * the context switches do not show. So a partner is remembered: as long
+ * as the two share a CPU and one of them is busy at least 10 % of it, else
+ * for 2 s.
+ */
+void Cpu_placer::Main::_find_partners(unsigned const count)
+{
+	for (unsigned i = 0; i < count; i++) {
+		_perf[i].partner  = Performance::Thread::NO_LEADER;
+		_handoff_count[i] = 0;
+	}
+
+	if (!_handoffs.constructed() || !_handoffs->valid())
+		return;
+
+	uint64_t const window_ms = uint64_t(_placement_periods)*_period_ms;
+	unsigned const min_count = max(1U, unsigned(uint64_t(_partner_per_s)*window_ms/1000));
+
+	auto index_of = [&] (uint16_t id) {
+		uint64_t const key = _handoffs->key(id);
+		for (unsigned i = 0; key && i < count; i++)
+			if (_entries[i]->key == key)
+				return i;
+		return count;
+	};
+
+	Handoff_counts const &counts = _handoffs->counts;
+	for (unsigned p = 0; p < counts.num; p++) {
+
+		Handoff_counts::Pair const &pair = counts.pairs[p];
+		if (pair.count < min_count)
+			continue;
+
+		unsigned const a = index_of(pair.a), b = index_of(pair.b);
+		if (a == count || b == count || a == b)
+			continue;
+
+		auto take = [&] (unsigned i, unsigned other) {
+			if (pair.count > _handoff_count[i]) {
+				_perf[i].partner  = other;
+				_handoff_count[i] = pair.count;
+			}
+		};
+		take(a, b);
+		take(b, a);
+	}
+
+	_handoffs->counts.clear();
+
+	unsigned const ttl = max(1U, unsigned(2000/max(window_ms, uint64_t(1))));
+
+	for (unsigned i = 0; i < count; i++) {
+		Threads::Entry &e = *_entries[i];
+		Performance::Thread &t = _perf[i];
+
+		if (t.partner < count) {
+			e.partner_key = _entries[t.partner]->key;
+			e.partner_ttl = ttl;
+			continue;
+		}
+		if (!e.partner_ttl)
+			continue;
+
+		unsigned p = count;
+		for (unsigned j = 0; j < count && p == count; j++)
+			if (j != i && _entries[j]->key == e.partner_key)
+				p = j;
+
+		if (p == count) {
+			e.partner_ttl = 0;
+			continue;
+		}
+
+		t.partner = p;
+		bool const active = max(t.busy, _perf[p].busy) >= 100;
+		if (t.cpu == _perf[p].cpu && active)
+			e.partner_ttl = ttl;
+		else
+			e.partner_ttl--;
+	}
+}
+
+
 void Cpu_placer::Main::_handle_period()
 {
 	bool const placement = (++_tick % _placement_periods) == 0;
@@ -772,6 +996,9 @@ void Cpu_placer::Main::_handle_period()
 	}
 
 	_idle.sample(_times.num_cpus());
+
+	if (_handoffs.constructed())
+		_handoffs->update();
 
 	if (!_threads.own_label_known())
 		_find_own_label();

@@ -32,7 +32,7 @@ Session_label Threads::_relative(Session_label const &label) const
 }
 
 
-void Threads::_apply_config(Entry &e, Node const &config)
+void Threads::_apply_config(Entry &e, Node const &config, Classes const &classes)
 {
 	using Label = String<Session_label::capacity()>;
 	using Name  = String<16>;
@@ -59,6 +59,7 @@ void Threads::_apply_config(Entry &e, Node const &config)
 	unsigned pin    = 0;
 	bool     boost  = false;
 	bool     follow = true;
+	unsigned mask   = ~0U;
 
 	config.for_each_sub_node("component", [&] (Node const &node) {
 
@@ -69,14 +70,20 @@ void Threads::_apply_config(Entry &e, Node const &config)
 		pin    = node.attribute_value("xpos", 0U);
 		boost  = node.attribute_value("boost", false);
 		follow = node.attribute_value("follow", true);
+		mask   = node.has_attribute("classes")
+		       ? classes.mask(node.attribute_value("classes", Classes::Names()))
+		       : ~0U;
 
 		node.for_each_sub_node("thread", [&] (Node const &thread) {
 			if (thread.attribute_value("name", Trace::Thread_name()) != e.name)
 				return;
-			policy = policy_of(thread.attribute_value("policy", Name("none")), policy);
+			if (thread.has_attribute("policy"))
+				policy = policy_of(thread.attribute_value("policy", Name()), policy);
 			pin    = thread.attribute_value("xpos", pin);
 			boost  = thread.attribute_value("boost", boost);
 			follow = thread.attribute_value("follow", follow);
+			if (thread.has_attribute("classes"))
+				mask = classes.mask(thread.attribute_value("classes", Classes::Names()));
 		});
 	});
 
@@ -87,6 +94,7 @@ void Threads::_apply_config(Entry &e, Node const &config)
 	e.pin        = pin;
 	e.boost      = boost;
 	e.follow     = follow;
+	e.classes    = mask;
 	e.refused    = false;
 	e.generation = _generation;
 }
@@ -112,7 +120,7 @@ void Threads::update(Cpu_times const &times, Node const &config,
 		Entry *e = _lookup(s.id);
 		if (!e) {
 			try {
-				e = new (_heap) Entry(s.id, _relative(s.label), s.name);
+				e = new (_heap) Entry(s.id, s.label, _relative(s.label), s.name);
 				_entries.insert(e);
 				_entry_tree.insert(*e);
 			}
@@ -125,7 +133,7 @@ void Threads::update(Cpu_times const &times, Node const &config,
 		}
 
 		if (e->generation != _generation)
-			_apply_config(*e, config);
+			_apply_config(*e, config, classes);
 
 		e->seen  = true;
 		e->valid = true;

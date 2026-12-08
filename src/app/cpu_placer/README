@@ -80,9 +80,11 @@ Configuration
   (at most 10 % of its CPU and of its class's capacity) join the CPU of
   the busiest such thread of its component, where it stays: the RPCs
   and signals between them then need no other CPU, e.g. between a
-  driver's entrypoint and its worker thread. A 'thread' sub node with a
-  'name' overrides 'policy', 'xpos', 'boost' and 'follow' for that
-  thread. Threads that no node selects, the
+  driver's entrypoint and its worker thread. 'classes' (names separated
+  by spaces) narrows the classes of the thread's group, e.g. "big" for
+  a thread on the path of each frame whose busy share alone would keep
+  it on a smaller class. A 'thread' sub node with a 'name' overrides
+  'policy', 'xpos', 'boost', 'follow' and 'classes' for that thread. Threads that no node selects, the
   placer's own threads, those of core and the kernel, and the vCPUs and
   entrypoints of a component with a vCPU (a VMM: base-hw pauses a vCPU
   only from its CPU, the VMM does so from its entrypoints) stay.
@@ -95,6 +97,18 @@ Configuration
   'ceiling_khz' (default: the driver's limits). 'blind_ceiling_khz' is the
   ceiling while the driver reports no temperature. Clusters without a node
   keep their clock.
+
+:'sched_trace': read the kernel's context switches (base-hw's ROM
+  "sched_trace") each period. A thread that comes in on one CPU at most
+  20 us after another one blocked on another CPU was most likely woken by
+  it (an RPC call, its reply, a signal). The partner of a thread of the
+  policy "performance" is the one it handed work to that way most often,
+  at least 'partner_per_s' (1000) times per second in the placement
+  window; the lighter of the two joins the other's CPU if that CPU stays
+  below the limits, and stays there: their RPCs then run by helping, on
+  one CPU, without IPI. As such handoffs show no context switch, the
+  partner is remembered while the two share a CPU and one of them is
+  busy at least 10 % of it, else for 2 s.
 
 :'load_report': report 'cpu_load' each placement: per CPU ('cpu' node with
   'xpos') the busy share 'load' in permille, 'khz' and 'temp_c' copied

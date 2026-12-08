@@ -134,6 +134,13 @@ class Cpu_placer::Classes
 		bool allowed(Group group, unsigned index) const {
 			return index < _count && (_allowed[_index(group)] & (1U << index)); }
 
+		using Names = Genode::String<128>;
+
+		/**
+		 * Bit mask of the classes named in 'names', separated by spaces
+		 */
+		unsigned mask(Names const &names) const;
+
 		/**
 		 * Clock-independent load of a thread
 		 *

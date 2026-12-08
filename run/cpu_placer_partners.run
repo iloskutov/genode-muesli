@@ -1,0 +1,84 @@
+#
+# The placer brings an RPC pair onto one CPU: 'rpc_pair' on CPU 0 calls the
+# timer on CPU 1 thousands of times per second. With 'sched_trace: yes'
+# the placer sees the handoffs in the kernel's context switches, and the
+# lighter of the two joins the other's CPU, and stays: on one CPU their
+# RPCs run by helping and no longer show as handoffs, the client's load
+# would balance it away again.
+#
+
+build {
+	core init timer lib/ld
+	app/cpu_placer test/rpc_pair
+}
+
+assert {[have_include power_on/qemu]}
+assert {[have_spec hw]} "the ROM sched_trace exists on base-hw only"
+
+create_boot_directory
+
+install_config {
+config | prio_levels: 16
++ affinity-space | width: 4 | height: 1
+
++ parent-provides
+  + service LOG
+  + service CPU
+  + service ROM
+  + service PD
+  + service TRACE
+  + service Cpu_control
+
++ default-route
+  + service LOG | + parent
+  + service PD  | + parent
+  + service ROM | + parent
+  + service CPU | + parent
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + affinity | xpos: 1 | ypos: 0 | width: 1 | height: 1
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start cpu_placer | caps: 150 | ram: 4M
+  + config | period_ms: 100 | log_moves: yes | sched_trace: yes | partner_per_s: 500
+    + component | label: timer    | policy: performance
+    + component | label: rpc_pair | policy: performance
+  + route
+    + service Timer  | + child timer
+    + service TRACE  | + parent | label:
+    + service Cpu_control | + parent
+    + any-service    | + parent
+
++ start rpc_pair | caps: 100 | ram: 1M
+  + binary test-rpc_pair
+  + affinity | xpos: 0 | ypos: 0 | width: 1 | height: 1
+  + config | calls: 300
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+-
+}
+
+build_boot_image [build_artifacts]
+
+append qemu_args " -nographic -smp 4,cores=4"
+
+run_genode_until {move (timer ep|rpc_pair ep) from CPU [01] to [01]} 60
+set joined [clock seconds]
+
+# no move of either afterwards
+set moved_again 0
+set spawn_id [output_spawn_id]
+expect {
+	-re {move (timer|rpc_pair) ep from CPU} { set moved_again 1 }
+	timeout { }
+	-timeout 40
+}
+if {$moved_again} {
+	puts "Error: the pair moved apart again"
+	exit 1
+}
+puts "pair stays together for 40 s"

@@ -11,6 +11,8 @@
 #ifndef _THREADS_H_
 #define _THREADS_H_
 
+#include <cpu_control_session/sched_trace.h>
+
 #include "cpu_times.h"
 #include "classes.h"
 
@@ -29,11 +31,12 @@ namespace Cpu_placer {
  * start. The last matching node wins. Its 'policy' is "none" (stay),
  * "pin" (to CPU 'xpos'), or "performance" (decided each period by the
  * classes, see performance.h); a '<thread>' sub node with a 'name'
- * overrides 'policy', 'xpos', 'boost' and 'follow' for that thread. 'boost'
- * ("yes") raises the thread's cluster to its ceiling while the thread is
- * busy (main.cc). 'follow' ("yes" by default) lets a light thread of the
- * policy "performance" join the CPU of its component's busiest thread
- * (performance.h). Threads without a
+ * overrides 'policy', 'xpos', 'boost', 'follow' and 'classes' for that
+ * thread. 'boost' ("yes") raises the thread's cluster to its ceiling while
+ * the thread is busy (main.cc). 'follow' ("yes" by default) lets a light
+ * thread of the policy "performance" join the CPU of its component's
+ * busiest thread (performance.h). 'classes' (names separated by spaces)
+ * narrows the classes of the thread's group. Threads without a
  * matching node, the placer's own, core's, and the kernel's stay.
  */
 class Cpu_placer::Threads : Noncopyable
@@ -54,6 +57,14 @@ class Cpu_placer::Threads : Noncopyable
 			bool     seen       { true };
 			bool     boost      { false };  /* its cluster's ceiling while busy */
 			bool     follow     { true };   /* to the component's busiest thread */
+			unsigned classes    { ~0U };    /* bit mask, with the group's */
+
+			/* key of the kernel's context switches (ROM "sched_trace") */
+			Genode::uint64_t const key;
+
+			/* partner remembered, placements left (main.cc) */
+			Genode::uint64_t partner_key { 0 };
+			unsigned         partner_ttl { 0 };
 
 			/* measured in the last period */
 			bool     valid { false };
@@ -62,9 +73,13 @@ class Cpu_placer::Threads : Noncopyable
 			unsigned busy  { 0 };       /* permille of its CPU */
 			unsigned load  { 0 };       /* estimate, clock-independent, capacity units */
 
-			Entry(Subject_id id, Session_label const &label,
-			      Trace::Thread_name const &name)
-			: id(id), label(label), name(name) { }
+			Entry(Subject_id id, Session_label const &full_label,
+			      Session_label const &label, Trace::Thread_name const &name)
+			:
+				id(id), label(label), name(name),
+				key(Genode::Cpu_control::Sched_trace::key(full_label.string(),
+				                                         name.string()))
+			{ }
 
 			bool higher(Entry const *e) const { return e->id.id > id.id; }
 		};
@@ -94,7 +109,7 @@ class Cpu_placer::Threads : Noncopyable
 
 		Session_label _relative(Session_label const &label) const;
 
-		void _apply_config(Entry &, Node const &config);
+		void _apply_config(Entry &, Node const &config, Classes const &);
 
 	public:
 

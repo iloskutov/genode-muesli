@@ -15,6 +15,7 @@
 /* cpu_placer includes */
 #include <performance.h>
 #include <classes.h>
+#include <handoffs.h>
 
 using Genode::log;
 using Genode::error;
@@ -920,6 +921,107 @@ static void no_follow_onto_full_cpu()
 }
 
 
+/*
+ * Context switches of three CPUs, window 20 ticks: A on CPU 0 calls B on
+ * CPU 1 and B replies (two handoffs), C hands to D on its own CPU 2
+ * (local), E blocks and F comes in too late, G comes in after the idle
+ * thread only
+ */
+static void handoffs_across_cpus()
+{
+	using namespace Cpu_placer;
+	using Genode::Cpu_control::Sched_trace::BLOCKED;
+	using Genode::Cpu_control::Sched_trace::PREEMPTED;
+
+	enum : Genode::uint16_t { IDLE = 0, A = 1, B = 2, C = 3, D = 4, E = 5, F = 6, G = 7 };
+
+	Sched_record const cpu0[] {
+		{ 1000, A, IDLE, BLOCKED, 0, 0 },     /* A calls */
+		{ 2003, IDLE, A, PREEMPTED, 0, 0 },   /* A gets the reply */
+		{ 4000, E, IDLE, BLOCKED, 0, 0 } };
+	Sched_record const cpu1[] {
+		{ 1005, IDLE, B, PREEMPTED, 0, 0 },   /* B serves */
+		{ 2000, B, IDLE, BLOCKED, 0, 0 },     /* B replies */
+		{ 4100, IDLE, F, PREEMPTED, 0, 0 } }; /* too late */
+	Sched_record const cpu2[] {
+		{ 3000, C, D, BLOCKED, 0, 0 },        /* local */
+		{ 5000, IDLE, G, PREEMPTED, 0, 0 } };
+
+	Sched_record const *records[] { cpu0, cpu1, cpu2 };
+	unsigned const      counts [] { 3, 3, 2 };
+
+	Handoff_counts   pairs { };
+	Handoff_detector detector { 20 };
+	for_each_merged(records, counts, 3, [&] (unsigned cpu, Sched_record const &r) {
+		detector.record(cpu, r, pairs); });
+
+	check(pairs.count(A, B) == 2 && pairs.count(C, D) == 0 && pairs.count(E, F) == 0
+	      && pairs.num == 1, "handoffs across CPUs counted, local and late ones not");
+}
+
+
+static void frequent_pair_kept()
+{
+	using namespace Cpu_placer;
+
+	Handoff_counts pairs { };
+	for (unsigned i = 0; i < 1000; i++) {
+		pairs.add(Genode::uint16_t(100 + i), Genode::uint16_t(2000 + i));  /* once each */
+		if (i % 4 == 0)
+			pairs.add(7, 3);
+	}
+	check(pairs.count(3, 7) >= 250 && pairs.num == Handoff_counts::MAX_PAIRS,
+	      "the frequent pair survives many rare ones");
+}
+
+
+/*
+ * The VMM's GPU thread on a mid CPU, the GPU driver's entrypoint, its
+ * partner, on little (phone 2026-12-08): the lighter entrypoint joins and
+ * stays over periods
+ */
+static void partner_joins_and_stays()
+{
+	Params   params { };
+	Platform p = three_classes();
+	Thread   t[] { thread(4, 300, 400), thread(2, 90, 240) };
+	t[0].partner = 1;
+	t[1].partner = 0;
+
+	unsigned moves = 0;
+	for (unsigned period = 0; period < 20; period++) {
+		for (unsigned cpu = 0; cpu < MAX_CPUS; cpu++)
+			p.cpu_load[cpu] = p.cpu_busy[cpu] = 0;
+		place(p, t, 2);
+		for (Thread const &x : t)
+			p.cpu_busy[x.cpu] += x.busy;
+
+		decide(params, p, t, 2);
+		for (Thread &x : t)
+			if (x.moved) { x.cpu = x.to; moves++; }
+	}
+	check(t[0].cpu == 4 && t[1].cpu == 4 && moves == 1,
+	      "the lighter partner joins the other's CPU once and stays");
+}
+
+
+static void no_partner_onto_full_cpu()
+{
+	Params   params { };
+	Platform p = three_classes();
+	Thread   t[] { thread(4, 700, 950), thread(2, 90, 240) };
+	t[0].partner = 1;
+	t[1].partner = 0;
+	place(p, t, 2);
+	p.cpu_busy[4] = 950;
+	p.cpu_busy[2] = 240;
+
+	decide(params, p, t, 2);
+	check(!(t[1].moved && t[1].to == 4) && !(t[0].moved && t[0].to == 2),
+	      "partners do not join onto a full CPU");
+}
+
+
 void Component::construct(Genode::Env &)
 {
 	log("--- cpu_placer_policy test started ---");
@@ -952,6 +1054,10 @@ void Component::construct(Genode::Env &)
 	follower_keeps_its_classes();
 	busy_thread_does_not_follow();
 	no_follow_onto_full_cpu();
+	handoffs_across_cpus();
+	frequent_pair_kept();
+	partner_joins_and_stays();
+	no_partner_onto_full_cpu();
 
 	if (failed)
 		error("--- cpu_placer_policy: ", failed, " tests failed ---");

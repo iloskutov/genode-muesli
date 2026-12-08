@@ -159,6 +159,12 @@ struct Cpu_placer::Performance::Thread
 	enum : unsigned { NO_LEADER = ~0u };
 	unsigned leader { NO_LEADER };
 
+	/*
+	 * Index of the thread it hands work to across CPUs most, if often
+	 * (handoffs.h): the lighter of the two joins the other, see 'decide'
+	 */
+	unsigned partner { NO_LEADER };
+
 	/* state kept between periods */
 	unsigned hold;             /* periods left without a move */
 
@@ -485,11 +491,14 @@ Cpu_placer::Performance::candidate(Params const &params, Platform const &platfor
  * Updates 'cpu_load' of the platform and 'hold', 'moved', 'to' of the
  * threads.
  *
- * Then at most 'max_moves' light threads join the CPU of their leader, the
- * busiest thread of their component, if their group may use its class and
- * the CPU stays below the limits: the RPCs and signals between the
- * threads of a component then need no other CPU. A light thread on its
- * leader's CPU does not move down or within its class.
+ * Then at most 'max_moves' threads join the CPU of their partner, the
+ * thread they hand work to across CPUs most often, if they are the lighter
+ * of the two; and at most 'max_moves' light threads join the CPU of their
+ * leader, the busiest thread of their component. Each only if its group may
+ * use the class and the CPU stays below the limits: the RPCs and signals
+ * between the threads then need no other CPU and run by helping. A thread
+ * on its partner's CPU, or a light one on its leader's, does not move down
+ * or within its class.
  *
  * \return number of moves
  */
@@ -508,9 +517,26 @@ unsigned Cpu_placer::Performance::decide(Params const &params, Platform &platfor
 		return true;
 	};
 
+	/* CPU of the partner of 't', after its move of this period */
+	auto partner_cpu = [&] (Thread const &t, unsigned &cpu) {
+		if (t.partner >= count || &threads[t.partner] == &t)
+			return false;
+		Thread const &p = threads[t.partner];
+		cpu = p.moved ? p.to : p.cpu;
+		return true;
+	};
+
 	auto with_leader = [&] (Thread const &t) {
 		unsigned cpu = 0;
-		return leader_cpu(t, cpu) && cpu == t.cpu && light(platform, t); };
+		return (leader_cpu(t, cpu) && cpu == t.cpu && light(platform, t))
+		    || (partner_cpu(t, cpu) && cpu == t.cpu);
+	};
+
+	auto may_join = [&] (Thread const &t, unsigned to) {
+		unsigned const k = platform.class_of(to);
+		return to >= t.cpu_first && to <= t.cpu_last && k < platform.num_classes
+		    && (t.allowed_classes & (1u << k)) && platform.stays_below(to, t.load, params);
+	};
 
 	auto move = [&] (Thread &t, unsigned to) {
 
@@ -556,6 +582,27 @@ unsigned Cpu_placer::Performance::decide(Params const &params, Platform &platfor
 		move(threads[chosen], best.to);
 	}
 
+	for (unsigned i = 0, joins = 0; i < count && joins < params.max_moves; i++) {
+
+		Thread &t  = threads[i];
+		unsigned to = 0;
+
+		if (t.hold || t.moved || !partner_cpu(t, to) || to == t.cpu)
+			continue;
+
+		/* the lighter one moves, of equal ones the first */
+		Thread const &p = threads[t.partner];
+		if (t.load > p.load || (t.load == p.load && t.partner < i))
+			continue;
+
+		if (!may_join(t, to))
+			continue;
+
+		move(t, to);
+		moves++;
+		joins++;
+	}
+
 	for (unsigned i = 0, follows = 0; i < count && follows < params.max_moves; i++) {
 
 		Thread &t  = threads[i];
@@ -564,9 +611,7 @@ unsigned Cpu_placer::Performance::decide(Params const &params, Platform &platfor
 		if (t.hold || t.moved || !leader_cpu(t, to) || to == t.cpu || !light(platform, t))
 			continue;
 
-		unsigned const k = platform.class_of(to);
-		if (to < t.cpu_first || to > t.cpu_last || k >= platform.num_classes
-		 || !(t.allowed_classes & (1u << k)) || !platform.stays_below(to, t.load, params))
+		if (!may_join(t, to))
 			continue;
 
 		move(t, to);

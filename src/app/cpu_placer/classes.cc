@@ -78,37 +78,39 @@ void Cpu_placer::Classes::apply(Node const &config, unsigned const num_cpus)
 			return;
 		}
 
-		using Names = String<128>;
-		Names const names = node.attribute_value("classes", Names());
-
-		unsigned mask = 0;
-		char const *str = names.string();
-		while (*str) {
-			while (*str == ' ') str++;
-
-			size_t len = 0;
-			while (str[len] && str[len] != ' ') len++;
-
-			if (!len)
-				break;
-
-			Name const class_name(Cstring(str, len));
-
-			bool found = false;
-			for (unsigned i = 0; i < _count; i++)
-				if (_classes[i].name == class_name) {
-					mask |= 1U << i;
-					found = true;
-				}
-
-			if (!found)
-				warning("group '", group, "': unknown class '", class_name, "'");
-
-			str += len;
-		}
-
-		_allowed[index] = mask;
+		_allowed[index] = mask(node.attribute_value("classes", Names()));
 	});
+}
+
+
+unsigned Cpu_placer::Classes::mask(Names const &names) const
+{
+	unsigned result = 0;
+	char const *str = names.string();
+	while (*str) {
+		while (*str == ' ') str++;
+
+		size_t len = 0;
+		while (str[len] && str[len] != ' ') len++;
+
+		if (!len)
+			break;
+
+		Name const class_name(Cstring(str, len));
+
+		bool found = false;
+		for (unsigned i = 0; i < _count; i++)
+			if (_classes[i].name == class_name) {
+				result |= 1U << i;
+				found = true;
+			}
+
+		if (!found)
+			warning("unknown class '", class_name, "'");
+
+		str += len;
+	}
+	return result;
 }
 
 
