@@ -29,9 +29,11 @@ namespace Cpu_placer {
  * start. The last matching node wins. Its 'policy' is "none" (stay),
  * "pin" (to CPU 'xpos'), or "performance" (decided each period by the
  * classes, see performance.h); a '<thread>' sub node with a 'name'
- * overrides 'policy', 'xpos' and 'boost' for that thread. 'boost' ("yes")
- * raises the thread's cluster to its ceiling while the thread is busy
- * (main.cc). Threads without a
+ * overrides 'policy', 'xpos', 'boost' and 'follow' for that thread. 'boost'
+ * ("yes") raises the thread's cluster to its ceiling while the thread is
+ * busy (main.cc). 'follow' ("yes" by default) lets a light thread of the
+ * policy "performance" join the CPU of its component's busiest thread
+ * (performance.h). Threads without a
  * matching node, the placer's own, core's, and the kernel's stay.
  */
 class Cpu_placer::Threads : Noncopyable
@@ -51,6 +53,7 @@ class Cpu_placer::Threads : Noncopyable
 			bool     refused    { false };
 			bool     seen       { true };
 			bool     boost      { false };  /* its cluster's ceiling while busy */
+			bool     follow     { true };   /* to the component's busiest thread */
 
 			/* measured in the last period */
 			bool     valid { false };

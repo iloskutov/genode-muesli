@@ -58,6 +58,7 @@ void Threads::_apply_config(Entry &e, Node const &config)
 	Policy   policy = Policy::NONE;
 	unsigned pin    = 0;
 	bool     boost  = false;
+	bool     follow = true;
 
 	config.for_each_sub_node("component", [&] (Node const &node) {
 
@@ -67,6 +68,7 @@ void Threads::_apply_config(Entry &e, Node const &config)
 		policy = policy_of(node.attribute_value("policy", Name("none")), Policy::NONE);
 		pin    = node.attribute_value("xpos", 0U);
 		boost  = node.attribute_value("boost", false);
+		follow = node.attribute_value("follow", true);
 
 		node.for_each_sub_node("thread", [&] (Node const &thread) {
 			if (thread.attribute_value("name", Trace::Thread_name()) != e.name)
@@ -74,6 +76,7 @@ void Threads::_apply_config(Entry &e, Node const &config)
 			policy = policy_of(thread.attribute_value("policy", Name("none")), policy);
 			pin    = thread.attribute_value("xpos", pin);
 			boost  = thread.attribute_value("boost", boost);
+			follow = thread.attribute_value("follow", follow);
 		});
 	});
 
@@ -83,6 +86,7 @@ void Threads::_apply_config(Entry &e, Node const &config)
 	e.policy     = policy;
 	e.pin        = pin;
 	e.boost      = boost;
+	e.follow     = follow;
 	e.refused    = false;
 	e.generation = _generation;
 }

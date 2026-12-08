@@ -152,6 +152,13 @@ struct Cpu_placer::Performance::Thread
 	unsigned cpu_first;        /* CPUs the thread may use */
 	unsigned cpu_last;
 
+	/*
+	 * Index of the thread it follows, if light: the busiest thread of its
+	 * component, see 'decide'
+	 */
+	enum : unsigned { NO_LEADER = ~0u };
+	unsigned leader { NO_LEADER };
+
 	/* state kept between periods */
 	unsigned hold;             /* periods left without a move */
 
@@ -182,6 +189,15 @@ namespace Cpu_placer { namespace Performance {
 	};
 
 	inline Candidate candidate(Params const &, Platform const &, Thread const &);
+
+	/**
+	 * Thread without a noticeable load, which never balances within its class
+	 */
+	inline bool light(Platform const &p, Thread const &t)
+	{
+		unsigned const cap = p.capacity(p.class_of(t.cpu));
+		return t.load <= cap/10 && t.busy <= 100;
+	}
 } }
 
 
@@ -469,6 +485,12 @@ Cpu_placer::Performance::candidate(Params const &params, Platform const &platfor
  * Updates 'cpu_load' of the platform and 'hold', 'moved', 'to' of the
  * threads.
  *
+ * Then at most 'max_moves' light threads join the CPU of their leader, the
+ * busiest thread of their component, if their group may use its class and
+ * the CPU stays below the limits: the RPCs and signals between the
+ * threads of a component then need no other CPU. A light thread on its
+ * leader's CPU does not move down or within its class.
+ *
  * \return number of moves
  */
 unsigned Cpu_placer::Performance::decide(Params const &params, Platform &platform,
@@ -476,6 +498,34 @@ unsigned Cpu_placer::Performance::decide(Params const &params, Platform &platfor
 {
 	for (unsigned i = 0; i < count; i++)
 		threads[i].moved = false;
+
+	/* CPU of the leader of 't', after its move of this period */
+	auto leader_cpu = [&] (Thread const &t, unsigned &cpu) {
+		if (t.leader >= count || &threads[t.leader] == &t)
+			return false;
+		Thread const &l = threads[t.leader];
+		cpu = l.moved ? l.to : l.cpu;
+		return true;
+	};
+
+	auto with_leader = [&] (Thread const &t) {
+		unsigned cpu = 0;
+		return leader_cpu(t, cpu) && cpu == t.cpu && light(platform, t); };
+
+	auto move = [&] (Thread &t, unsigned to) {
+
+		unsigned &from = platform.cpu_load[t.cpu];
+		from -= (from < t.load) ? from : t.load;
+		platform.cpu_load[to] += t.load;
+
+		unsigned &from_busy = platform.cpu_busy[t.cpu];
+		from_busy -= (from_busy < t.busy) ? from_busy : t.busy;
+		platform.cpu_busy[to] += platform.busy_of(to, t.load);
+
+		t.moved = true;
+		t.to    = to;
+		t.hold  = params.hold_periods + 1; /* counted down below */
+	};
 
 	unsigned moves = 0;
 
@@ -490,28 +540,38 @@ unsigned Cpu_placer::Performance::decide(Params const &params, Platform &platfor
 				continue;
 
 			Candidate const c = candidate(params, platform, threads[i]);
-			if (c.tier != Candidate::NONE && c.better_than(best)) {
-				best   = c;
-				chosen = i;
-			}
+			if (c.tier == Candidate::NONE || !c.better_than(best))
+				continue;
+
+			if (c.tier <= Candidate::BALANCE && with_leader(threads[i]))
+				continue;
+
+			best   = c;
+			chosen = i;
 		}
 
 		if (chosen == count)
 			break;
 
-		Thread &t = threads[chosen];
+		move(threads[chosen], best.to);
+	}
 
-		unsigned &from = platform.cpu_load[t.cpu];
-		from -= (from < t.load) ? from : t.load;
-		platform.cpu_load[best.to] += t.load;
+	for (unsigned i = 0, follows = 0; i < count && follows < params.max_moves; i++) {
 
-		unsigned &from_busy = platform.cpu_busy[t.cpu];
-		from_busy -= (from_busy < t.busy) ? from_busy : t.busy;
-		platform.cpu_busy[best.to] += platform.busy_of(best.to, t.load);
+		Thread &t  = threads[i];
+		unsigned to = 0;
 
-		t.moved = true;
-		t.to    = best.to;
-		t.hold  = params.hold_periods + 1; /* counted down below */
+		if (t.hold || t.moved || !leader_cpu(t, to) || to == t.cpu || !light(platform, t))
+			continue;
+
+		unsigned const k = platform.class_of(to);
+		if (to < t.cpu_first || to > t.cpu_last || k >= platform.num_classes
+		 || !(t.allowed_classes & (1u << k)) || !platform.stays_below(to, t.load, params))
+			continue;
+
+		move(t, to);
+		moves++;
+		follows++;
 	}
 
 	for (unsigned i = 0; i < count; i++)

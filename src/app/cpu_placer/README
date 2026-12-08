@@ -75,8 +75,13 @@ Configuration
   its ceiling (as the thermal cap allows) while the thread was busy at
   least 'boost_percent' (2) of its CPU in the last placement window: for
   latency-bound work, a driver or a vCPU, whose busy share stays low at
-  any clock because each request waits on the hops before. A 'thread' sub
-  node with a 'name' overrides 'policy', 'xpos' and 'boost' for that
+  any clock because each request waits on the hops before. 'follow'
+  ("yes" by default) lets a light thread of the policy "performance"
+  (at most 10 % of its CPU and of its class's capacity) join the CPU of
+  the busiest such thread of its component, where it stays: the RPCs
+  and signals between them then need no other CPU, e.g. between a
+  driver's entrypoint and its worker thread. A 'thread' sub node with a
+  'name' overrides 'policy', 'xpos', 'boost' and 'follow' for that
   thread. Threads that no node selects, the
   placer's own threads, those of core and the kernel, and the vCPUs and
   entrypoints of a component with a vCPU (a VMM: base-hw pauses a vCPU

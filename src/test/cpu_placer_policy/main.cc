@@ -853,6 +853,73 @@ static void capped_class_is_smaller()
 }
 
 
+/*
+ * A driver's entrypoint on a mid CPU, its light worker thread on little
+ * CPU 0 (exynos_fb, panthor_gpu on the phone 2026-12-08): the worker joins
+ * the entrypoint once and stays there over periods
+ */
+static void light_thread_follows_leader()
+{
+	Params   params { };
+	Platform p = three_classes();
+	Thread   t[] { thread(4, 300, 500), thread(0, 20, 50) };
+	t[1].leader = 0;
+
+	unsigned moves = 0;
+	for (unsigned period = 0; period < 20; period++) {
+		for (unsigned cpu = 0; cpu < MAX_CPUS; cpu++)
+			p.cpu_load[cpu] = p.cpu_busy[cpu] = 0;
+		place(p, t, 2);
+		p.cpu_busy[4] = 550;
+
+		decide(params, p, t, 2);
+		for (Thread &x : t)
+			if (x.moved) { x.cpu = x.to; if (&x == &t[1]) moves++; }
+	}
+	check(t[1].cpu == 4 && moves == 1, "light thread joins its leader's CPU and stays");
+}
+
+
+static void follower_keeps_its_classes()
+{
+	Params   params { };
+	Platform p = three_classes();
+	Thread   t[] { thread(4, 300, 500), thread(0, 20, 50, LITTLE) };
+	t[1].leader = 0;
+	place(p, t, 2);
+
+	decide(params, p, t, 2);
+	check(!t[1].moved, "light thread does not follow onto a class it may not use");
+}
+
+
+static void busy_thread_does_not_follow()
+{
+	Params   params { };
+	Platform p = three_classes();
+	Thread   t[] { thread(4, 300, 500), thread(1, 30, 150) };
+	t[1].leader = 0;
+	place(p, t, 2);
+
+	decide(params, p, t, 2);
+	check(!t[1].moved, "thread with a noticeable load does not follow");
+}
+
+
+static void no_follow_onto_full_cpu()
+{
+	Params   params { };
+	Platform p = three_classes();
+	Thread   t[] { thread(4, 740, 960), thread(0, 20, 50) };
+	t[1].leader = 0;
+	place(p, t, 2);
+	p.cpu_busy[4] = 960;
+
+	decide(params, p, t, 2);
+	check(!t[1].moved || t[1].to != 4, "light thread does not follow onto a full CPU");
+}
+
+
 void Component::construct(Genode::Env &)
 {
 	log("--- cpu_placer_policy test started ---");
@@ -881,6 +948,10 @@ void Component::construct(Genode::Env &)
 	capped_big_class_drains();
 	collapsed_load_does_not_cycle();
 	balance_at_low_clock();
+	light_thread_follows_leader();
+	follower_keeps_its_classes();
+	busy_thread_does_not_follow();
+	no_follow_onto_full_cpu();
 
 	if (failed)
 		error("--- cpu_placer_policy: ", failed, " tests failed ---");

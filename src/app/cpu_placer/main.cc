@@ -526,6 +526,17 @@ void Cpu_placer::Main::_plan()
 		count++;
 	});
 
+	/* the busiest thread of each component leads its light threads */
+	for (unsigned i = 0; i < count; i++) {
+		unsigned leader = i;
+		for (unsigned j = 0; j < count; j++)
+			if (_perf[j].load > _perf[leader].load
+			 && _entries[j]->label == _entries[i]->label)
+				leader = j;
+		_perf[i].leader = (_entries[i]->follow && leader != i)
+		                ? leader : Performance::Thread::NO_LEADER;
+	}
+
 	decide(_params, _platform, _perf, count);
 
 	for (unsigned i = 0; i < count; i++) {
