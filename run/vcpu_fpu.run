@@ -1,0 +1,56 @@
+#
+# A guest's SIMD & FP registers across exits to its VMM and to other
+# threads with FP registers on its CPU (test/vcpu_fpu, test/fpu_threads)
+#
+#   cd build/arm_v8a && make run/vcpu_fpu KERNEL=hw BOARD=virt_qemu_arm_v8a
+#
+
+assert {[have_spec arm_v8a]}
+assert {[have_spec hw]}
+
+build { core init lib/ld timer test/vcpu_fpu test/fpu_threads }
+
+create_boot_directory
+
+install_config {
+config
++ affinity-space | width: 4 | height: 1
+
++ parent-provides
+  + service LOG
+  + service PD
+  + service CPU
+  + service ROM
+  + service IRQ
+  + service IO_MEM
+  + service VM
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start vcpu | caps: 300 | ram: 32M
+  + binary test-vcpu_fpu
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+
++ start fpu | caps: 300 | ram: 8M
+  + binary test-fpu_threads
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+-
+}
+
+build_boot_image [build_artifacts]
+
+append qemu_args " -nographic"
+
+run_genode_until {test-vcpu_fpu: (PASS|FAIL).*\n} 300
+
+if {![regexp {test-vcpu_fpu: PASS} $output]} {
+	puts stderr "Error: test-vcpu_fpu did not pass"
+	exit 1 }
