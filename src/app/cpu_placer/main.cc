@@ -253,6 +253,20 @@ struct Cpu_placer::Idle_view
 
 	unsigned busy_permille(unsigned cpu) const {
 		return cpu < MAX_CPUS ? _busy[cpu] : 0; }
+
+	/**
+	 * Whether the idle thread of 'cpu' runs now
+	 *
+	 * Its threads are all blocked then, their times accounted up to now.
+	 */
+	bool idle_now(unsigned const cpu) const
+	{
+		if (!valid() || cpu >= MAX_CPUS)
+			return false;
+
+		Cpu_control::Cpu_stats const &stats = *_ds->local_addr<Cpu_control::Cpu_stats const>();
+		return stats.cpu[cpu].idle;
+	}
 };
 
 
@@ -262,7 +276,8 @@ struct Cpu_placer::Idle_view
  * base-hw adds the time a thread ran to its execution time when the
  * scheduler of the CPU updates, not when the time is read. Running the
  * sampler makes each CPU account up to now, so a thread that keeps a CPU
- * busy, or an idle CPU, shows its time of the period.
+ * busy shows its time of the period. CPUs whose idle thread runs are not
+ * woken (kernel's idle records).
  */
 struct Cpu_placer::Sampler : Thread
 {
@@ -1192,10 +1207,17 @@ void Cpu_placer::Main::_handle_period()
 	 */
 	if (placement || !_idle.valid()) {
 
-		/* let every CPU account its time up to now */
+		/*
+		 * Let every busy CPU account its time up to now, an idle one has
+		 * done so when it became idle: waking it would cost its sleep
+		 */
+		unsigned woken = 0;
 		for (unsigned i = 0; i < _num_samplers; i++)
-			_samplers[i]->wakeup();
-		for (unsigned i = 0; i < _num_samplers; i++)
+			if (!_idle.idle_now(i)) {
+				_samplers[i]->wakeup();
+				woken++;
+			}
+		for (unsigned i = 0; i < woken; i++)
 			_sampled.down();
 
 		if (!_times.sample(placement))
