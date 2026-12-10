@@ -267,6 +267,18 @@ struct Cpu_placer::Idle_view
 		Cpu_control::Cpu_stats const &stats = *_ds->local_addr<Cpu_control::Cpu_stats const>();
 		return stats.cpu[cpu].idle;
 	}
+
+	/**
+	 * Times 'cpu' powered down when idle, and attempts that did not
+	 */
+	void with_power_downs(unsigned const cpu, auto const &fn) const
+	{
+		if (!valid() || cpu >= MAX_CPUS)
+			return;
+
+		Cpu_control::Cpu_stats const &stats = *_ds->local_addr<Cpu_control::Cpu_stats const>();
+		fn(unsigned(stats.cpu[cpu].power_downs), unsigned(stats.cpu[cpu].power_down_returns));
+	}
 };
 
 
@@ -1064,6 +1076,7 @@ void Cpu_placer::Main::_log_load()
 	struct Line
 	{
 		Cpu_times const &times;
+		Idle_view const &idle;
 		Node      const &cpufreq;
 		unsigned  const  moves;
 		unsigned  const  requests;
@@ -1085,6 +1098,11 @@ void Cpu_placer::Main::_log_load()
 				unsigned const busy = times.cpu_window_busy_permille(cpu);
 				Genode::print(out, " | ", cpu, ": ", busy/10, ".", busy%10, "%");
 
+				/* since boot: power-downs when idle, attempts that returned */
+				idle.with_power_downs(cpu, [&] (unsigned downs, unsigned returns) {
+					if (downs || returns)
+						Genode::print(out, " pd ", downs, "/", returns); });
+
 				cpufreq.for_each_sub_node("cpu", [&] (Node const &node) {
 					if (node.attribute_value("xpos", ~0U) != cpu)
 						return;
@@ -1101,7 +1119,7 @@ void Cpu_placer::Main::_log_load()
 		}
 	};
 
-	log(Line { _times, _cpufreq.constructed() ? _cpufreq->node() : Node(), _moves, _requests,
+	log(Line { _times, _idle, _cpufreq.constructed() ? _cpufreq->node() : Node(), _moves, _requests,
 	           _gpu_load.constructed() ? int(_gpu_permille) : -1 });
 	_moves = 0;
 	_requests = 0;
