@@ -4,8 +4,8 @@ option
   . also the wall clock: the PMIC's RTC (rtc: yes of sculpt/platform) and
   . the clocks of the CPU clusters as cpu_placer asks (cpufreq: yes);
   . the power of the rails from the PMICs' meters every 10 s (power: yes);
-  . memory, bus and GPU at fixed rates ('dvfs' nodes, their maximum for
-  . now: left alone, the boot loader leaves them at their lowest)
+  . memory, bus and GPU too as cpu_placer asks, memory never below the
+  . floor of sculpt/platform ('dvfs' nodes, min_khz)
   + provides
     + platform
     + dma
@@ -30,7 +30,15 @@ option
   . context switches (ROM sched_trace) pair threads that hand work to each
   . other across CPUs, e.g. the VMM's GPU thread and panthor_gpu, onto one
   . CPU. No thread is pinned to a CPU or a class: the placer finds them
-  . at runtime
+  . at runtime. The GPU's clock follows its busy share (report gpu_load
+  . of panthor_gpu), its L2 the GPU, memory the GPU and the CPUs' work, the
+  . bus memory. The VMM's GPU thread waits for each GPU job: margin 500, a
+  . busy share near 20 % (glmark2 at 202 MHz: 40 % busy, 161 against 243 at
+  . 848 MHz).
+  . Memory in four steps and down after 1 s, the bus after it: a hang
+  . (watchdog, no output) in 1 of 6 runs with memory switching several
+  . times a second (2026-12-08). 421 MHz when idle, as Linux with the
+  . screen on: the panel needs below 1 GB/s
   + config | period_ms: 20 | placement_periods: 5 | cpufreq: yes | load_log_ms: 10000 | sched_trace: yes
     + class | name: little | cpus: 0-3 | capacity: 367  | max_khz: 1803000
     + class | name: mid    | cpus: 4-5 | capacity: 846  | max_khz: 2348000
@@ -38,6 +46,14 @@ option
     + cluster | id: 2 | floor_khz: 300000 | ceiling_khz: 1803000
     + cluster | id: 3 | floor_khz: 400000 | ceiling_khz: 2348000 | blind_ceiling_khz: 1999000
     + cluster | id: 4 | floor_khz: 500000 | ceiling_khz: 2850000 | blind_ceiling_khz: 2048000
+    + dvfs | domain: g3d   | load: gpu | margin_percent: 500
+    + dvfs | domain: g3dl2 | follows: g3d
+    + dvfs | domain: mif   | follows: g3d | clusters: yes | down_hold_ms: 1000
+      + step | khz: 421000
+      + step | khz: 1014000
+      + step | khz: 2028000
+      + step | khz: 3172000
+    + dvfs | domain: int   | follows: mif | down_hold_ms: 1000
     + component | label_prefix: | policy: performance
     + component | label_prefix: exynos_ufs   | policy: performance | boost: yes
     + component | label_prefix: part_block   | policy: performance | boost: yes
@@ -49,6 +65,7 @@ option
     + cpu_control | + parent
     + rom sched_trace | + parent | label: sched_trace
     + rom cpufreq | + child report | label: platform/cpufreq
+    + rom gpu_load | + child report | label: panthor_gpu/gpu_load
     + report      | + child report
     + rom         | + parent
 
@@ -250,9 +267,10 @@ option
   . 'mesa26_gpu-panfrost'. Its firmware is a file of the store: the
   . driver starts with gpu_firmware once the store is in use
   + provides | + gpu
-  + config | dtb: panthor-google_pixel7.dtb
+  + config | dtb: panthor-google_pixel7.dtb | load_period_ms: 20
   + connect
     + platform           | + child platform
+    + report             | + child report
     + dma                | + child platform
     + rom mali_csffw.bin | + child gpu_firmware
     + rom                | + parent
