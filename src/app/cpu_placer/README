@@ -140,6 +140,13 @@ Configuration
   rises for the chain alone goes to its partner's CPU if it stays below
   the limits there. E.g., a VMM's GPU thread at 55 % of a big core and the
   GPU driver's entrypoint at 17 % fit a mid core each, the chain does not.
+  A chain on one CPU moves down by the load of the two (each would else
+  hold the other there). A closed loop, e.g. a frame that waits for the
+  CPU and the GPU in turn, does less work per second on a slower core,
+  so its load does not show what it wants: the heavier thread of a chain
+  at 60 % of its class's capacity or more tries the next bigger class,
+  and stays if the chain's load rose by 10 % after 3 placements, else it
+  goes back and the next probe waits 50 placements.
 
 :'load_report': report 'cpu_load' each placement: per CPU ('cpu' node with
   'xpos') the busy share 'load' in permille, 'khz' and 'temp_c' copied

@@ -42,6 +42,17 @@ struct Cpu_placer::Performance::Params
 	 */
 	unsigned up_margin         { 10 };
 	unsigned saturated_margin  {  5 };
+
+	/*
+	 * Probe of a bigger class for a chain (see 'decide'): from a chain
+	 * load of 'probe_percent' of the class's capacity, kept if the chain's
+	 * load rose by 'probe_gain_percent' after 'probe_periods', else back
+	 * and no probe for 'probe_backoff' periods
+	 */
+	unsigned probe_percent      { 60 };
+	unsigned probe_gain_percent { 10 };
+	unsigned probe_periods      {  3 };
+	unsigned probe_backoff      { 50 };
 };
 
 
@@ -177,6 +188,16 @@ struct Cpu_placer::Performance::Thread
 
 	/* state kept between periods */
 	unsigned hold;             /* periods left without a move */
+
+	/* probe of a bigger class for the thread's chain, see 'decide' */
+	struct Probe
+	{
+		unsigned left;     /* periods until its result, 0: none running */
+		unsigned base;     /* load of the chain before */
+		unsigned from;     /* CPU before */
+		unsigned backoff;  /* periods until the next probe */
+	};
+	Probe probe { };
 
 	/* result */
 	bool     moved;
@@ -535,7 +556,18 @@ Cpu_placer::Performance::candidate(Params const &params, Platform const &platfor
  * use the class and the CPU stays below the limits: the RPCs and signals
  * between the threads then need no other CPU and run by helping. A thread
  * on its partner's CPU, or a light one on its leader's, does not move down
- * or within its class.
+ * or within its class, except for a move down of a chain (mutual
+ * partners), decided by the load of the two.
+ *
+ * A chain's load does not show what it wants if the chain is a closed
+ * loop, e.g. a frame that waits for the CPU and the GPU in turn: on a
+ * slower core, it renders fewer frames and its load drops with them. So
+ * the heavier thread of a chain with a load of at least 'probe_percent'
+ * of its class's capacity tries the next bigger class (one probe per
+ * period). If the chain's load (work per second, as it is independent of
+ * the clock) rose by 'probe_gain_percent' after 'probe_periods', the
+ * chain was bound by the CPU and the thread stays, else it goes back and
+ * waits 'probe_backoff' periods for the next probe.
  *
  * \return number of moves
  */
@@ -598,7 +630,26 @@ unsigned Cpu_placer::Performance::decide(Params const &params, Platform &platfor
 
 	unsigned moves = 0;
 
-	for (; moves < params.max_moves; moves++) {
+	/* results of the probes, see above */
+	for (unsigned i = 0; i < count; i++) {
+
+		Thread &t = threads[i];
+		if (!t.probe.left || --t.probe.left)
+			continue;
+
+		unsigned const demand = t.load + t.chain_load;
+		if (demand*100 >= t.probe.base*(100 + params.probe_gain_percent))
+			continue;
+
+		t.probe.backoff = params.probe_backoff;
+		if (t.probe.from != t.cpu && may_join(t, t.probe.from)) {
+			move(t, t.probe.from);
+			moves++;
+		}
+	}
+	unsigned const probe_results = moves;
+
+	for (; moves < probe_results + params.max_moves; moves++) {
 
 		Candidate best   { };
 		unsigned  chosen = count;
@@ -616,7 +667,12 @@ unsigned Cpu_placer::Performance::decide(Params const &params, Platform &platfor
 			if (c.tier == Candidate::NONE || !c.better_than(best))
 				continue;
 
-			if (c.tier <= Candidate::BALANCE && with_leader(threads[i]))
+			/*
+			 * A chain moves down by its own load: its two threads on one
+			 * CPU would else hold each other there
+			 */
+			bool const chain_down = c.tier == Candidate::DOWN && threads[i].chain_load;
+			if (c.tier <= Candidate::BALANCE && with_leader(threads[i]) && !chain_down)
 				continue;
 
 			best   = c;
@@ -627,6 +683,57 @@ unsigned Cpu_placer::Performance::decide(Params const &params, Platform &platfor
 			break;
 
 		move(threads[chosen], best.to);
+	}
+
+	/* one probe per period, see above */
+	for (unsigned i = 0; i < count; i++) {
+
+		Thread &t = threads[i];
+		if (t.hold || t.moved || t.probe.left || t.probe.backoff || !t.chain_load)
+			continue;
+
+		/* the heavier one probes, of equal ones the first */
+		Thread const &p = threads[t.partner];
+		if (t.load < p.load || (t.load == p.load && t.partner < i))
+			continue;
+
+		unsigned const c = platform.class_of(t.cpu);
+		if (c >= platform.num_classes)
+			continue;
+
+		unsigned const cap    = platform.capacity(c);
+		unsigned const demand = t.load + t.chain_load;
+		if (demand*100 < params.probe_percent*cap)
+			continue;
+
+		/* smallest bigger class the thread may use */
+		unsigned k = platform.num_classes;
+		for (unsigned j = 0; j < platform.num_classes; j++)
+			if ((t.allowed_classes & (1u << j)) && platform.capacity(j) > cap
+			 && (k == platform.num_classes || platform.capacity(j) < platform.capacity(k)))
+				k = j;
+		if (k == platform.num_classes)
+			continue;
+
+		/* its least-loaded CPU that the thread's load does not saturate */
+		Core_class const &cc = platform.classes[k];
+		unsigned to = MAX_CPUS;
+		for (unsigned cpu = cc.first; cpu <= cc.last && cpu < MAX_CPUS; cpu++) {
+			if (cpu < t.cpu_first || cpu > t.cpu_last
+			 || platform.cpu_busy[cpu] + t.load*1000/cc.effective()
+			    >= params.saturated_percent*10)
+				continue;
+			if (to == MAX_CPUS || platform.cpu_load[cpu] < platform.cpu_load[to])
+				to = cpu;
+		}
+		if (to == MAX_CPUS)
+			continue;
+
+		t.probe = { .left = params.probe_periods, .base = demand,
+		            .from = t.cpu, .backoff = 0 };
+		move(t, to);
+		moves++;
+		break;
 	}
 
 	for (unsigned i = 0, joins = 0; i < count && joins < params.max_moves; i++) {
@@ -666,9 +773,12 @@ unsigned Cpu_placer::Performance::decide(Params const &params, Platform &platfor
 		follows++;
 	}
 
-	for (unsigned i = 0; i < count; i++)
+	for (unsigned i = 0; i < count; i++) {
 		if (threads[i].hold)
 			threads[i].hold--;
+		if (threads[i].probe.backoff)
+			threads[i].probe.backoff--;
+	}
 
 	return moves;
 }

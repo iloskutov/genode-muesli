@@ -768,6 +768,7 @@ void Cpu_placer::Main::_plan()
 			.cpu_first       = 0,
 			.cpu_last        = num_cpus - 1,
 			.hold            = e.hold,
+			.probe           = e.probe,
 			.moved           = false,
 			.to              = 0 };
 		count++;
@@ -790,7 +791,8 @@ void Cpu_placer::Main::_plan()
 
 	for (unsigned i = 0; i < count; i++) {
 		Threads::Entry &e = *_entries[i];
-		e.hold = _perf[i].hold;
+		e.hold  = _perf[i].hold;
+		e.probe = _perf[i].probe;
 		if (_perf[i].moved && _move(e, _perf[i].to))
 			_raise_for_move(_perf[i].to, e.load);
 	}

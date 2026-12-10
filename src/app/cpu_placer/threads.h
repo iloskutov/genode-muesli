@@ -15,6 +15,7 @@
 
 #include "cpu_times.h"
 #include "classes.h"
+#include "performance.h"
 
 namespace Cpu_placer {
 	class Threads;
@@ -65,6 +66,9 @@ class Cpu_placer::Threads : Noncopyable
 			/* partner remembered, placements left (main.cc) */
 			Genode::uint64_t partner_key { 0 };
 			unsigned         partner_ttl { 0 };
+
+			/* probe of a bigger class for its chain (performance.h) */
+			Cpu_placer::Performance::Thread::Probe probe { };
 
 			/* measured in the last period */
 			bool     valid { false };

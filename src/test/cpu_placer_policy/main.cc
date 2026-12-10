@@ -1087,6 +1087,85 @@ static void chain_rises_and_sinks()
 }
 
 
+/*
+ * Like 'settle', with the loads of a chain from 'model(t)' before each
+ * period, e.g. a closed loop whose work per second depends on the class of
+ * its GPU thread
+ */
+static unsigned settle_model(Params const &params, Platform &p, Thread *t,
+                             unsigned n, unsigned periods, auto const &model)
+{
+	unsigned moves = 0;
+	for (unsigned period = 0; period < periods; period++) {
+		model(t);
+		moves += settle(params, p, t, n, 1);
+	}
+	return moves;
+}
+
+
+/*
+ * The VMM's GPU thread and the GPU driver's entrypoint share a mid CPU
+ * (phone 2026-12-10, untraced glmark2): the frames wait for the CPU, so the
+ * chain renders fewer of them and its load (431 + 140) stays below the
+ * limit of mid. On big it does more work per second (563 + 174): the probe
+ * keeps it there.
+ */
+static void cpu_bound_chain_probes_up()
+{
+	Params   params { };
+	Platform p = three_classes();
+	Thread   t[] { thread(4, 0, 0), thread(4, 0, 0) };
+	t[0].partner = 1;
+	t[1].partner = 0;
+
+	auto glmark2 = [&] (Thread *x) {
+		bool const big = x[0].cpu >= 6;
+		x[0].load = big ? 563 : 431;
+		x[1].load = big ? 174 : 140;
+	};
+
+	unsigned const moves = settle_model(params, p, t, 2, 20, glmark2);
+	unsigned const late  = settle_model(params, p, t, 2, 100, glmark2);
+	check(t[0].cpu >= 6 && moves <= 4 && late == 0,
+	      "a chain bound by the CPU probes the bigger class and stays");
+}
+
+
+/*
+ * The same chain bound by the display (vsync): its load does not change
+ * with the class, the probe returns and waits for the next one
+ */
+static void vsync_bound_chain_returns()
+{
+	Params   params { };
+	Platform p = three_classes();
+	Thread   t[] { thread(4, 0, 0), thread(4, 0, 0) };
+	t[0].partner = 1;
+	t[1].partner = 0;
+
+	auto scroll = [&] (Thread *x) { x[0].load = 400; x[1].load = 120; };
+
+	unsigned on_big = 0, moves = 0;
+	for (unsigned period = 0; period < 200; period++) {
+		moves += settle_model(params, p, t, 2, 1, scroll);
+		if (t[0].cpu >= 6) on_big++;
+	}
+	/* per probe, the partner may join it and join back */
+	unsigned const probes = 200/(params.probe_backoff + params.probe_periods) + 1;
+	log("vsync-bound chain: moves ", moves, ", periods on big ", on_big, ", probes <= ", probes);
+	check(t[0].cpu <= 5 && moves <= 4*probes && on_big <= probes*params.probe_periods,
+	      "a chain whose load does not rise returns from the probe and waits");
+
+	/* without load, no probe */
+	Thread u[] { thread(4, 20, 0), thread(4, 10, 0) };
+	u[0].partner = 1;
+	u[1].partner = 0;
+	settle(params, p, u, 2, 100);
+	check(u[0].cpu <= 3 && u[1].cpu <= 3, "an idle chain on one CPU sinks, no probe");
+}
+
+
 void Component::construct(Genode::Env &)
 {
 	log("--- cpu_placer_policy test started ---");
@@ -1124,6 +1203,8 @@ void Component::construct(Genode::Env &)
 	partner_joins_and_stays();
 	no_partner_onto_full_cpu();
 	chain_rises_and_sinks();
+	cpu_bound_chain_probes_up();
+	vsync_bound_chain_returns();
 
 	if (failed)
 		error("--- cpu_placer_policy: ", failed, " tests failed ---");
