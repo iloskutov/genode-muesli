@@ -1005,20 +1005,85 @@ static void partner_joins_and_stays()
 }
 
 
+/*
+ * The full partner on big, where it cannot rise (on mid, it would rise and
+ * leave its CPU to the other); the light one rises for the chain, but not
+ * onto the full CPU
+ */
 static void no_partner_onto_full_cpu()
 {
 	Params   params { };
 	Platform p = three_classes();
-	Thread   t[] { thread(4, 700, 950), thread(2, 90, 240) };
+	Thread   t[] { thread(6, 700, 950), thread(2, 90, 240) };
 	t[0].partner = 1;
 	t[1].partner = 0;
 	place(p, t, 2);
-	p.cpu_busy[4] = 950;
+	p.cpu_busy[6] = 950;
 	p.cpu_busy[2] = 240;
 
 	decide(params, p, t, 2);
-	check(!(t[1].moved && t[1].to == 4) && !(t[0].moved && t[0].to == 2),
+	unsigned const full = t[0].moved ? t[0].to : t[0].cpu;
+	check(!(t[1].moved && t[1].to == full) && !(t[0].moved && t[0].to == 2),
 	      "partners do not join onto a full CPU");
+}
+
+
+/*
+ * Run 'periods' placements of threads with fixed loads, the busy shares
+ * from the loads at the maximum clock; returns the number of moves
+ */
+static unsigned settle(Params const &params, Platform &p, Thread *t,
+                       unsigned n, unsigned periods)
+{
+	unsigned moves = 0;
+	for (unsigned period = 0; period < periods; period++) {
+		for (unsigned cpu = 0; cpu < MAX_CPUS; cpu++)
+			p.cpu_load[cpu] = p.cpu_busy[cpu] = 0;
+		for (unsigned i = 0; i < n; i++) {
+			unsigned const cap = p.classes[p.class_of(t[i].cpu)].capacity;
+			t[i].busy = t[i].load*1000/cap;
+			p.cpu_load[t[i].cpu] += t[i].load;
+			p.cpu_busy[t[i].cpu] += t[i].busy;
+		}
+		decide(params, p, t, n);
+		for (unsigned i = 0; i < n; i++)
+			if (t[i].moved) { t[i].cpu = t[i].to; moves++; }
+	}
+	return moves;
+}
+
+
+/*
+ * The VMM's GPU thread and the GPU driver's entrypoint hand work to each
+ * other 12k times per second (phone 2026-12-10, glmark2): 55 % and 17 % of
+ * a big core. Each fits a mid core alone, the chain does not: both rise to
+ * big and stay. Without load, both sink to little.
+ */
+static void chain_rises_and_sinks()
+{
+	Params   params { };
+	Platform p = three_classes();
+	Thread   t[] { thread(4, 563, 0), thread(2, 174, 0) };
+	t[0].partner = 1;
+	t[1].partner = 0;
+
+	unsigned const up = settle(params, p, t, 2, 20);
+	unsigned const late = settle(params, p, t, 2, 20);
+	check(t[0].cpu >= 6 && t[1].cpu >= 6 && up <= 4 && late == 0,
+	      "a chain of partners that a mid core cannot serve rises to big and stays");
+
+	t[0].load = 20;
+	t[1].load = 10;
+	settle(params, p, t, 2, 20);
+	check(t[0].cpu <= 3 && t[1].cpu <= 3, "the idle chain sinks to little");
+
+	/* not mutual: the thread's own load decides */
+	Thread u[] { thread(4, 563, 0), thread(2, 174, 0), thread(3, 100, 0) };
+	u[0].partner = 1;
+	u[1].partner = 2;
+	u[2].partner = 1;
+	settle(params, p, u, 3, 20);
+	check(u[0].cpu == 4 || u[0].cpu == 5, "a one-sided partner adds no load");
 }
 
 
@@ -1058,6 +1123,7 @@ void Component::construct(Genode::Env &)
 	frequent_pair_kept();
 	partner_joins_and_stays();
 	no_partner_onto_full_cpu();
+	chain_rises_and_sinks();
 
 	if (failed)
 		error("--- cpu_placer_policy: ", failed, " tests failed ---");

@@ -165,6 +165,16 @@ struct Cpu_placer::Performance::Thread
 	 */
 	unsigned partner { NO_LEADER };
 
+	/*
+	 * Load of the partner if the two are each other's partner, set by
+	 * 'decide': a request and its reply, a serial chain whose sum the class
+	 * of each of the two has to serve, see 'candidate'
+	 */
+	unsigned chain_load { 0 };
+
+	/* CPU of that partner after the moves so far, set by 'decide' */
+	unsigned chain_cpu { MAX_CPUS };
+
 	/* state kept between periods */
 	unsigned hold;             /* periods left without a move */
 
@@ -237,6 +247,13 @@ namespace Cpu_placer { namespace Performance {
  * thread's current load (the thread may still saturate it with what it
  * wants beyond that).
  *
+ * The class decisions (up, down and the class a thread fits) take the load
+ * of a chain: the thread's own plus that of its mutual partner, whose
+ * requests and replies run one after the other. E.g., a VMM's GPU thread
+ * at 55 % of a big core and the GPU driver's entrypoint at 17 % fit a mid
+ * core each, but each frame waits for both. The CPU's room and limits
+ * take the thread's own load.
+ *
  * Within a class, the target is the least-loaded CPU the thread may use.
  * All capacities are those at the highest clock allowed now (a thermal
  * cap makes a class smaller), see 'Core_class::effective'.
@@ -283,8 +300,11 @@ Cpu_placer::Performance::candidate(Params const &params, Platform const &platfor
 	auto allowed = [&] (unsigned k) {
 		return (t.allowed_classes & (1u << k)) && least_loaded(k, MAX_CPUS) < MAX_CPUS; };
 
+	/* load the class has to serve, of the chain, see above */
+	unsigned const demand = t.load + t.chain_load;
+
 	auto fits = [&] (unsigned k) {
-		return t.load*100 <= params.up_percent*capacity(k) && room(k) >= t.load; };
+		return demand*100 <= params.up_percent*capacity(k) && room(k) >= t.load; };
 
 	/*
 	 * Least-loaded CPU of class 'k' that stays below the overload with the
@@ -365,7 +385,24 @@ Cpu_placer::Performance::candidate(Params const &params, Platform const &platfor
 	};
 
 	/* up */
-	if (saturated || t.load*100 > params.up_percent*cap) {
+	if (saturated || demand*100 > params.up_percent*cap) {
+
+		/*
+		 * Up for the chain only: to the partner's CPU if it is on a bigger
+		 * class and stays below the overload with the thread, so that
+		 * the requests and replies of the two need no other CPU
+		 */
+		unsigned const p = t.chain_cpu;
+		if (!saturated && t.load*100 <= params.up_percent*cap && p < MAX_CPUS
+		 && p >= t.cpu_first && p <= t.cpu_last) {
+			unsigned const k = platform.class_of(p);
+			if (k < platform.num_classes && allowed(k) && capacity(k) > cap
+			 && platform.stays_below(p, t.load, params)) {
+				result = { .tier = Candidate::UP,
+				           .gain = (capacity(k) - cap)*t.busy/1000 + 1, .to = p };
+				return result;
+			}
+		}
 
 		unsigned const k = smallest(cap + 1, ~0u, [&] (unsigned k) {
 			return room(k) >= t.load && unsaturated(k) < MAX_CPUS; });
@@ -449,7 +486,7 @@ Cpu_placer::Performance::candidate(Params const &params, Platform const &platfor
 	 */
 	bool const cpu_saturated = platform.cpu_busy[t.cpu] >= params.saturated_percent*10;
 
-	if (!(saturated || cpu_saturated || t.load*100 > params.up_percent*cap)) {
+	if (!(saturated || cpu_saturated || demand*100 > params.up_percent*cap)) {
 		/* next smaller allowed class */
 		unsigned s = none;
 		for (unsigned k = 0; k < platform.num_classes; k++)
@@ -457,7 +494,7 @@ Cpu_placer::Performance::candidate(Params const &params, Platform const &platfor
 			 && (s == none || capacity(k) > capacity(s)))
 				s = k;
 
-		if (s != none && t.load*100 < params.down_percent*capacity(s)) {
+		if (s != none && demand*100 < params.down_percent*capacity(s)) {
 
 			unsigned const k = smallest(0, cap, [&] (unsigned k) {
 				return fits(k) && below(k) < MAX_CPUS; });
@@ -505,8 +542,14 @@ Cpu_placer::Performance::candidate(Params const &params, Platform const &platfor
 unsigned Cpu_placer::Performance::decide(Params const &params, Platform &platform,
                                   Thread *threads, unsigned const count)
 {
-	for (unsigned i = 0; i < count; i++)
-		threads[i].moved = false;
+	for (unsigned i = 0; i < count; i++) {
+		Thread &t = threads[i];
+		t.moved = false;
+
+		bool const mutual = t.partner < count && t.partner != i
+		                 && threads[t.partner].partner == i;
+		t.chain_load = mutual ? threads[t.partner].load : 0;
+	}
 
 	/* CPU of the leader of 't', after its move of this period */
 	auto leader_cpu = [&] (Thread const &t, unsigned &cpu) {
@@ -564,6 +607,10 @@ unsigned Cpu_placer::Performance::decide(Params const &params, Platform &platfor
 
 			if (threads[i].hold || threads[i].moved)
 				continue;
+
+			unsigned cpu = MAX_CPUS;
+			threads[i].chain_cpu = (threads[i].chain_load && partner_cpu(threads[i], cpu))
+			                     ? cpu : unsigned(MAX_CPUS);
 
 			Candidate const c = candidate(params, platform, threads[i]);
 			if (c.tier == Candidate::NONE || !c.better_than(best))

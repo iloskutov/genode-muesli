@@ -133,7 +133,13 @@ Configuration
   below the limits, and stays there: their RPCs then run by helping, on
   one CPU, without IPI. As such handoffs show no context switch, the
   partner is remembered while the two share a CPU and one of them is
-  busy at least 10 % of it, else for 2 s.
+  busy at least 10 % of it, else for 2 s. Two threads that are each
+  other's partner form a chain, a request and its reply one after the
+  other: the class of each must serve their summed load (moves up and
+  down, the class a thread fits), the CPU only its own. A thread that
+  rises for the chain alone goes to its partner's CPU if it stays below
+  the limits there. E.g., a VMM's GPU thread at 55 % of a big core and the
+  GPU driver's entrypoint at 17 % fit a mid core each, the chain does not.
 
 :'load_report': report 'cpu_load' each placement: per CPU ('cpu' node with
   'xpos') the busy share 'load' in permille, 'khz' and 'temp_c' copied
