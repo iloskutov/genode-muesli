@@ -3,12 +3,15 @@
  * \date   2026-12-14
  *
  * GNSS is its own option /model/option/gnss: the receiver's driver and the
- * daemons of the phone that compute the fixes, all 'enabled: no' in the
- * image (not in the board option, as WiFi). The requests
+ * state directory of the phone's daemons, all 'enabled: no' in the image
+ * (not in the board option, as WiFi). The daemons that compute the fixes
+ * are the pkg gnss_stack, installed as the child 'gnss_stack' of the
+ * deploy (lf depot install). The requests
  *
- *   gnss_on   set 'enabled' of every child of the option, and add the
- *             option to /model/deploy if a deploy saved before the image
- *             had GNSS lacks it
+ *   gnss_on   set 'enabled' of every child of the option and of the
+ *             deploy's child gnss_stack, and add the option to
+ *             /model/deploy if a deploy saved before the image had GNSS
+ *             lacks it
  *   gnss_off  clear it: depot_deploy stops the children
  *
  * edit the model as Sculpt's manager does; 'lf configs save' keeps the
@@ -49,6 +52,7 @@ class Chacheli::Gnss : Noncopyable
 		static constexpr char const *option_path = "/model/option/gnss";
 		static constexpr char const *state_path  = "/report/channel/gnss_state";
 		static constexpr char const *deploy_path = "/model/deploy";
+		static constexpr char const *stack_name  = "gnss_stack";
 
 		enum class Enabled { MISSING, NO, PARTLY, YES };
 
@@ -71,6 +75,27 @@ class Chacheli::Gnss : Noncopyable
 			catch (...) { }
 		}
 
+		void _with_deploy(auto const &fn)
+		{
+			try {
+				File_content const content { _alloc, _vfs._root, deploy_path,
+				                             File_content::Limit { 256*1024 } };
+				content.node([&] (Node const &node) { fn(node); });
+			}
+			catch (...) { }
+		}
+
+		/**
+		 * Call 'fn' with the deploy's child gnss_stack if installed
+		 */
+		void _with_stack(auto const &fn)
+		{
+			_with_deploy([&] (Node const &deploy) {
+				deploy.for_each_sub_node("child", [&] (Node const &child) {
+					if (child.attribute_value("name", Name()) == stack_name)
+						fn(child); }); });
+		}
+
 		void _handle(Node const &) { _observer.gnss_changed(); }
 
 		Sculpt::Vfs::Handler<Gnss> _option_handler {
@@ -91,21 +116,21 @@ class Chacheli::Gnss : Noncopyable
 			if (!count)
 				return { State::FAILED, { "no GNSS (no children in ", option_path, ")" } };
 
-			bool deployed = false;
-			try {
-				File_content const content { _alloc, _vfs._root, deploy_path,
-				                             File_content::Limit { 256*1024 } };
-				content.node([&] (Node const &deploy) {
-					deploy.for_each_sub_node("option", [&] (Node const &option) {
-						if (option.attribute_value("name", Name()) == "gnss")
-							deployed = true; }); });
-			}
-			catch (...) { }
+			bool deployed = false, stack = false;
+			_with_deploy([&] (Node const &deploy) {
+				deploy.for_each_sub_node("option", [&] (Node const &option) {
+					if (option.attribute_value("name", Name()) == "gnss")
+						deployed = true; }); });
+			_with_stack([&] (Node const &) { stack = true; });
 
-			if (on && !deployed)
+			if ((on && !deployed) || stack)
 				_vfs.edit(deploy_path, [&] (Hid_edit &edit) {
-					edit.append("deploy", [&] (Generator &g) {
-						g.node("option", [&] { g.attribute("name", "gnss"); }); }); });
+					if (on && !deployed)
+						edit.append("deploy", [&] (Generator &g) {
+							g.node("option", [&] { g.attribute("name", "gnss"); }); });
+					if (stack)
+						edit.adjust({ "deploy | + child ", stack_name, " | : enabled" }, Value(),
+							[&] (Value const &) { return on ? "yes" : "no"; }); });
 
 			_vfs.edit(option_path, [&] (Hid_edit &edit) {
 				for (unsigned i = 0; i < count; i++)
@@ -123,10 +148,13 @@ class Chacheli::Gnss : Noncopyable
 		Enabled enabled()
 		{
 			unsigned yes = 0, all = 0;
+			auto count = [&] (Node const &child) {
+				all++;
+				if (child.attribute_value("enabled", true)) yes++; };
 			_with_option([&] (Node const &option) {
-				option.for_each_sub_node("child", [&] (Node const &child) {
-					all++;
-					if (child.attribute_value("enabled", true)) yes++; }); });
+				option.for_each_sub_node("child", count); });
+			if (all)
+				_with_stack(count);
 
 			return !all ? Enabled::MISSING : !yes ? Enabled::NO
 			     : yes < all ? Enabled::PARTLY : Enabled::YES;

@@ -24,7 +24,10 @@
  *                          one as a channel
  *   fs:modem_img           'modem_fw', the modem's firmware partition
  *                          (option modem)
+ *   fs:gnss_fs             'gnss_fs', the state directory of the GNSS
+ *                          daemons (option gnss)
  *   fs, fs:<name>          'default_fs_rw', the file system in use
+ *   android_chardev:gnss   'bcm47765_gnss', the GNSS receiver (option gnss)
  *   android_chardev        'pixel_modem', the modem's link (option modem)
  *   rtc                    'rtc', the RTC driver (on the Pixel the
  *                          platform driver provides an Rtc as well)
@@ -42,7 +45,8 @@
  *
  * The servers 'gui', 'model', 'report', 'default_fs_rw', 'network' and
  * 'rtc' are those of the base image (options muesli, muesli_gui, managed,
- * board), 'modem_fw' and 'pixel_modem' those of the option modem.
+ * board), 'modem_fw' and 'pixel_modem' those of the option modem,
+ * 'gnss_fs' and 'bcm47765_gnss' those of the option gnss.
  *
  * A route of the types below gives a pkg access to input, the screen's
  * content, or hardware: chosen by a rule, it is a permission that the
@@ -129,7 +133,10 @@ namespace Loeffeli::Autoroute {
 		if (type == "rom" && label.length() > 1)   return server_is("report");
 		if (type == "report")                      return server_is("report");
 		if (type == "fs" && label == "modem_img")  return server_is("modem_fw");
+		if (type == "fs" && label == "gnss_fs")    return server_is("gnss_fs");
 		if (type == "fs")                          return server_is("default_fs_rw");
+		if (type == "android_chardev" && label == "gnss")
+		                                           return server_is("bcm47765_gnss");
 		if (type == "android_chardev")             return server_is("pixel_modem");
 		if (type == "rtc")                         return server_is("rtc");
 
