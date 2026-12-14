@@ -14,8 +14,8 @@
  *   settings          what the app shows: the version of the image, the
  *                   phone's model ('model' of /model/manager), the storage
  *                   in use (Chacheli's report 'storage'), WiFi ('wifi.h')
- *                   mobile data ('mobile_data.h') and the screen's idle
- *                   timeout ('screen.h')
+ *                   mobile data ('mobile_data.h'), the screen's idle
+ *                   timeout ('screen.h'), and GNSS ('gnss.h')
  *
  *   settings | version: 26.04 | model: Pixel 7 | storage: store
  *   + wifi   | driver: on | state: connected | ssid: Home | ...
@@ -23,9 +23,10 @@
  *     + saved       | ssid: Home | protection: WPA2
  *   + mobile | status: registered | operator: NXM | data: on | ...
  *   + screen | timeout_s: 30
+ *   + gnss   | enabled: yes | fix: 3d | used: 8 | visible: 12
  *
- * The app may ask for the WiFi, the mobile-data and the screen actions only;
- * the WiFi and mobile-data ones are those of lf as well. 'settings' is reported anew only if its content
+ * The app may ask for the WiFi, the mobile-data, the screen, and the GNSS
+ * actions only; the WiFi, mobile-data, and GNSS ones are those of lf as well. 'settings' is reported anew only if its content
  * changed (the router reports its state every few seconds).
  */
 
@@ -40,12 +41,13 @@
 #include <wifi.h>
 #include <mobile_data.h>
 #include <screen.h>
+#include <gnss.h>
 
 namespace Chacheli { class Settings; }
 
 
 class Chacheli::Settings : Action, Wifi::Observer, Mobile_data::Observer,
-                           Screen::Observer
+                           Screen::Observer, Gnss::Observer
 {
 	public:
 
@@ -68,6 +70,7 @@ class Chacheli::Settings : Action, Wifi::Observer, Mobile_data::Observer,
 		Wifi        _wifi        { _alloc, _vfs, *this };
 		Mobile_data _mobile_data { _env, _alloc, _vfs, *this };
 		Screen      _screen      { _alloc, _vfs, *this };
+		Gnss        _gnss        { _alloc, _vfs, *this };
 
 		Requests _requests { _env, _alloc, *this, "settings_answer" };
 
@@ -106,7 +109,8 @@ class Chacheli::Settings : Action, Wifi::Observer, Mobile_data::Observer,
 					g.attribute("storage", storage);
 					_wifi.gen_status(g);
 					_mobile_data.gen_status(g);
-					_screen.gen_status(g); });
+					_screen.gen_status(g);
+					_gnss.gen_status(g); });
 
 			result.with_result(
 				[&] (size_t num_bytes) {
@@ -140,7 +144,8 @@ class Chacheli::Settings : Action, Wifi::Observer, Mobile_data::Observer,
 		}
 
 		/**
-		 * Perform a WiFi or mobile-data request, false if 'request' is none
+		 * Perform a WiFi, mobile-data, screen, or GNSS request, false if
+		 * 'request' is none
 		 *
 		 * Also for the requests of lf.
 		 */
@@ -148,7 +153,8 @@ class Chacheli::Settings : Action, Wifi::Observer, Mobile_data::Observer,
 		{
 			return _wifi.perform(request, answer)
 			    || _mobile_data.perform(request, answer)
-			    || _screen.perform(request, answer);
+			    || _screen.perform(request, answer)
+			    || _gnss.perform(request, answer);
 		}
 
 		/**
@@ -175,6 +181,11 @@ class Chacheli::Settings : Action, Wifi::Observer, Mobile_data::Observer,
 		 * Screen::Observer interface
 		 */
 		void screen_changed() override { _update(); }
+
+		/**
+		 * Gnss::Observer interface
+		 */
+		void gnss_changed() override { _update(); }
 };
 
 #endif /* _SETTINGS_H_ */

@@ -51,6 +51,9 @@ build: app/mke2fs lib/vfs_lx_ext4
 build: driver/wifi lib/pixel_wifi lib/wpa_supplicant lib/wpa_driver_nl80211
 build: lib/libnl lib/libcrypto-minimal lib/libssl-minimal
 
+# GNSS, off until 'lf gnss on' (option gnss)
+build: driver/gnss/bcm47765
+
 # the copier of the proprietary bundle (lf proprietary import)
 build: app/proprietary_import
 

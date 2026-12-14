@@ -6,6 +6,7 @@ config | rtc: yes | cpufreq: yes | power: yes
   + device gpio_hsi1
   + device gpio_hsi2
   + device gpio_peric1
+  + device gpio_peric0
 + policy | label_prefix: pixel_modem | info: yes
   + device pcie0
   + device sysmmu_hsi1
@@ -17,6 +18,8 @@ config | rtc: yes | cpufreq: yes | power: yes
 + policy | label_prefix: adb -> exynos_usb_gadget | info: yes
   + device usb
   + device usb_phy
++ policy | label_prefix: bcm47765_gnss | info: yes
+  + device spi5
 + policy | label_prefix: wifi | info: yes
   + device pcie1
 + policy | label_prefix: exynos_fb | info: yes | dma_import: yes
