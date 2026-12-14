@@ -66,3 +66,12 @@ file /vendor/lib64/vendor.radio.protocol.sit.stream.so
 file /vendor/etc/modem_stat.conf
 tree /vendor/firmware/carrierconfig
 tree /vendor/firmware/uecapconfig
+
+# GNSS (BCM47765): lhd and gpsd by their init file, their configuration,
+# the receiver's patch, the orchestrator's rules, and gpsd's configuration
+# for gnss_nmea
+init /vendor/etc/init/init.gps.rc
+tree /vendor/etc/gnss
+file /vendor/firmware/SensorHub.patch
+rules gnss/rules /vendor/etc/init/init.gps.rc
+gnss_config gnss/gps.xml /vendor/etc/gnss/gps.xml
