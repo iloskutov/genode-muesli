@@ -1,0 +1,144 @@
+#
+# Throughput of a fifo between two Android programs, with a trace
+#
+# 'test-android_pipe' of 'goa-packages' runs under 'android_loader' twice,
+# as the writer and the reader of two fifos, rings in shared memory of the
+# broker 'android_fifo' (loader config '+ fifo | path: ... | label: ...'),
+# as lhd and gpsd of 'gnss_stack' use them. The writer sends framed messages in bursts
+# at rates that double every 4 s and reports per rate the messages it got
+# out and its longest write, the reader the messages per second and the
+# time in select(). 'fxt_trace' traces the three, with the context
+# switches; 'test-file_dump' logs the file in base64 once the test is idle,
+# it is written to <run dir>/trace.fxt for Perfetto.
+#
+# Qemu runs with its gdb stub ('-s', port 1234): genode-aarch64-gdb, then
+# 'target remote :1234'. KVM=1 runs base-hw with KVM at EL1 instead of
+# Qemu's emulation at EL2.
+#
+#   goa export -C android-launcher/android_fifo --depot-overwrite
+#   goa export -C android-launcher/android_loader --depot-overwrite
+#   goa export -C android-launcher/test-android_pipe
+#
+#   cd build/arm_v8a && make run/android_pipe_qemu KERNEL=hw BOARD=virt_qemu_arm_v8a
+#
+
+assert {[have_spec hw]}
+
+build { core init timer lib/ld lib/vfs server/vfs
+        lib/vfs_jitterentropy lib/libc lib/libm lib/posix lib/stdcxx
+        app/fxt_trace trace/policy/fxt test/file_dump }
+
+create_boot_directory
+
+import_from_depot iloskutov_pixel7/src/android_fifo/2026-12-16 \
+                  iloskutov_pixel7/src/android_loader/2026-11-14 \
+                  iloskutov_pixel7/src/android_prop/2026-11-07 \
+                  iloskutov_pixel7/src/android_binder/2026-11-07 \
+                  iloskutov_pixel7/src/test-android_pipe/2026-12-16
+
+set root [run_dir]/android_root
+exec rm -rf $root
+exec mkdir -p $root/system/bin
+exec mv [run_dir]/genode/test-android_pipe $root/system/bin/
+exec tar cf [run_dir]/genode/android.tar -C $root .
+
+proc pipe_program { role } {
+	return [string cat {
++ start } $role { | caps: 300 | ram: 64M
+  + binary android_loader
+  + config | program: /system/bin/test-android_pipe
+    + arg  | value: test-android_pipe
+    + arg  | value: } $role {
+    + fifo | path: /fifo/data | label: data
+    + fifo | path: /fifo/ctrl | label: ctrl
+    + vfs
+      + tar android.tar
+      + dir dev
+        + log
+        + jitterentropy random
+    + libc | stdout: /dev/log | stderr: /dev/log | rng: /dev/random
+  + route
+    + service Android_fifo | + child android_fifo
+    + service Timer | + child timer
+    + any-service   | + parent
+}]
+}
+
+install_config [string cat {
+config
++ parent-provides
+  + service ROM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+  + service TRACE
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start android_fifo | ram: 2M
+  + provides | + service Android_fifo
+  + route | + any-service | + parent
+
++ start ram_fs | ram: 40M
+  + binary vfs
+  + provides | + service File_system
+  + config
+    + vfs | + ram
+    + default-policy | root: / | writeable: yes
+  + route | + any-service | + parent
+
++ start fxt_trace | caps: 300 | ram: 48M
+  + config | period_ms: 100 | processes: writer, reader, android_fifo | trace_ram: 8M
+           | sched: yes | max_size: 32M
+    + vfs | + fs
+  + route
+    + service TRACE       | + parent | label:
+    + service File_system | + child ram_fs
+    + service Timer       | + child timer
+    + any-service         | + parent
+
++ start file_dump | ram: 2M
+  + binary test-file_dump
+  + config | file: /trace/1.fxt | poll_ms: 500 | stable: 20
+    + vfs | + fs
+  + route
+    + service File_system | + child ram_fs
+    + service Timer       | + child timer
+    + any-service         | + parent
+} [pipe_program reader] [pipe_program writer] {-
+}]
+
+build_boot_image [build_artifacts]
+
+append qemu_args " -nographic -s "
+if {[info exists ::env(KVM)]} {
+	append qemu_args " -M virt,virtualization=off,gic-version=3 -accel kvm -cpu host " }
+
+run_genode_until {\[init -> file_dump\] begin [0-9]+} 600
+
+set data ""
+set timeout 120
+set dump_done 0
+while {!$dump_done} {
+	expect {
+		-i [output_spawn_id] -re {b64 ([A-Za-z0-9+/=]+)\r*\n} {
+			append data [binary decode base64 $expect_out(1,string)] }
+		-i [output_spawn_id] -re {\[init -> file_dump\] end} {
+			set dump_done 1 }
+		timeout {
+			puts stderr "Error: the dump of the trace did not end"
+			exit 1 }
+	}
+}
+
+set file [run_dir]/trace.fxt
+set fd [open $file w]
+fconfigure $fd -translation binary
+puts -nonewline $fd $data
+close $fd
+puts "trace: $file"
