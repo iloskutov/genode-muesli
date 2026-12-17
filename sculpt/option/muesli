@@ -94,9 +94,11 @@ option
   + provides | + fs
   + connect | + fs | + child default_fs_rw
 
-+ child depot_rom | binary: fs_rom | ram: 256M | caps: 600 | version: 1
++ child depot_rom | binary: fs_rom | ram: 512M | caps: 600 | version: 1
   . not cached_fs_rom as in Sculpt: archives are replaced under their
-  . version (development), a start must read the installed files
+  . version (development), a start must read the installed files; it
+  . holds the ROMs of the running pkgs in its RAM (e.g. the 125 MB data of
+  . CoMaps), and no one grants its resource requests
   + config
   + provides | + rom
   + connect
