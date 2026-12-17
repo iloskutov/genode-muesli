@@ -13,7 +13,7 @@
  *
  *   efs/             f2fs of 'efs':            nv_normal.bin, nv_protected.bin
  *   modem_userdata/  f2fs of 'modem_userdata': replay/dds.bin
- *   persist/         ext4 of 'persist':        modem/cpsha
+ *   persist/         ext4 of 'persist':        modem/cpsha, sensors/
  *   boot_dtb         ROM of core: /chosen of the boot loader's device tree
  *   boot_config      ROM of core: the boot loader's bootconfig
  *
@@ -25,6 +25,9 @@
  *                                  md5(file + "Samsung_SIT_RIL"), as rfsd
  *                                  checks them
  *   persist/cpsha                  CP signature
+ *   persist/sensors/...            the sensors' calibration (the USF
+ *                                  registry of the sensor HAL), every file
+ *                                  of the tree, if the phone has it
  *   modem_userdata/replay/dds.bin  replay region of the modem
  *   devicetree/rfid, devicetree/imei1, devicetree/imei2
  *                                  /chosen/plat/rfid, /chosen/config/imei*
@@ -156,6 +159,46 @@ static bool remove_tree(string const &path)
 	return unlink(path.c_str()) == 0;
 }
 
+/*
+ * Read every regular file below 'path' into 'files' at 'to' + its path
+ * below 'path'; a missing 'path' is no error
+ */
+using Files = std::map<string, Bytes>;
+
+static bool read_tree(string const &path, string const &to, Files &files, string &error)
+{
+	struct stat st { };
+	if (lstat(path.c_str(), &st) != 0) {
+		if (errno == ENOENT) return true;
+		error = "cannot read " + to;
+		return false;
+	}
+	if (S_ISREG(st.st_mode)) {
+		if (!read_file(path, files[to])) {
+			error = "cannot read " + to;
+			return false;
+		}
+		return true;
+	}
+	if (!S_ISDIR(st.st_mode))
+		return true;
+
+	DIR *dir = opendir(path.c_str());
+	if (!dir) {
+		error = "cannot read " + to;
+		return false;
+	}
+	std::vector<string> names;
+	while (dirent *e = readdir(dir))
+		if (strcmp(e->d_name, ".") && strcmp(e->d_name, ".."))
+			names.push_back(e->d_name);
+	closedir(dir);
+	for (string const &n : names)
+		if (!read_tree(path + "/" + n, to + "/" + n, files, error))
+			return false;
+	return true;
+}
+
 static string hex(unsigned char const *p, size_t n)
 {
 	static char const digits[] = "0123456789abcdef";
@@ -256,8 +299,6 @@ struct Device_tree
 /*
  * What the import produces, by path below <target>
  */
-using Files = std::map<string, Bytes>;
-
 static bool collect(string const &src, Files &files, string &error)
 {
 	struct Copy { char const *from, *to; };
@@ -276,6 +317,10 @@ static bool collect(string const &src, Files &files, string &error)
 		}
 		files[c.to] = bytes;
 	}
+
+	/* the sensors' calibration of the phone, if it has one */
+	if (!read_tree(src + "/persist/sensors", "persist/sensors", files, error))
+		return false;
 
 	/* rfsd checks the NV files against their salted checksums */
 	for (char const *nv : { "efs/nv_normal.bin", "efs/nv_protected.bin" }) {

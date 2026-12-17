@@ -99,6 +99,25 @@ out2=$("$tool" check "$src" "$target"); rc2=$?
 [ $rc -eq 0 ] && [ $rc2 -eq 0 ] && [ ! -e "$target.new" ] \
 	&& pass "import again, check" || fail "import again: $out / $out2"
 
+# the sensors' calibration: the tree persist/sensors, when the phone has it
+mkdir -p "$src"/persist/sensors/registry/sub
+gen 300 5 > "$src"/persist/sensors/registry/sensors_cal.reg
+gen 20  6 > "$src"/persist/sensors/registry/sub/als.json
+: > "$src"/persist/sensors/empty
+out=$("$tool" import "$src" "$target"); rc=$?
+[ $rc -eq 0 ] && grep -q "phone_data_import: imported 14 files" <<<"$out" \
+	&& pass "import with sensors: $out" || fail "import with sensors: $out"
+same "$src"/persist/sensors/registry/sensors_cal.reg "$target"/persist/sensors/registry/sensors_cal.reg "sensors_cal.reg"
+same "$src"/persist/sensors/registry/sub/als.json    "$target"/persist/sensors/registry/sub/als.json    "nested sensor file"
+same "$src"/persist/sensors/empty                    "$target"/persist/sensors/empty                    "empty sensor file"
+out=$("$tool" check "$src" "$target"); rc=$?
+[ $rc -eq 0 ] && grep -q "all as imported (14 files)" <<<"$out" \
+	&& pass "check with sensors" || fail "check with sensors: $out"
+printf 'Y' | dd of="$src"/persist/sensors/registry/sub/als.json bs=1 seek=3 conv=notrunc status=none
+out=$("$tool" check "$src" "$target"); rc=$?
+[ $rc -eq 1 ] && grep -q "differs from the phone: persist/sensors/registry/sub/als.json" <<<"$out" \
+	&& pass "check after a sensor change" || fail "check after a sensor change: $out"
+
 # no phone data
 out=$("$tool" check "$src" "$base"/data/none); rc=$?
 [ $rc -eq 1 ] && grep -q "no phone data" <<<"$out" && pass "check without data" || fail "check without data: $out"
