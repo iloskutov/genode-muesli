@@ -19,9 +19,11 @@
  * (/report/channel/gnss_state), which the location app shows as well. The
  * status is part of the report "settings":
  *
- *   + gnss | enabled: yes | fix: 3d | used: 8 | visible: 12
+ *   + gnss | enabled: yes | active: yes | fix: 3d | used: 8 | visible: 12
  *
- * 'enabled' is "missing" if the image has no such option.
+ * 'enabled' is "missing" if the image has no such option. 'active' tells
+ * that the receiver runs: the daemons run it only while an app requests
+ * positions.
  */
 
 /*
@@ -181,6 +183,7 @@ class Chacheli::Gnss : Noncopyable
 				if (e == Enabled::NO || e == Enabled::MISSING)
 					return;
 				_state_handler.with_node([&] (Node const &state) {
+					g.attribute("active",  state.attribute_value("active", false));
 					g.attribute("fix",     state.attribute_value("fix", Value("none")));
 					g.attribute("used",    state.attribute_value("used",    0u));
 					g.attribute("visible", state.attribute_value("visible", 0u)); });
