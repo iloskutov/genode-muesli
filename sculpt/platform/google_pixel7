@@ -20,6 +20,13 @@ config | rtc: yes | cpufreq: yes | power: yes
   + device usb_phy
 + policy | label_prefix: bcm47765_gnss | info: yes
   + device spi5
++ policy | label_prefix: pixel_aoc | info: yes
+  + device gsa
+  + device s2mpu_gsa
+  + device aoc
+  + device aoc_mbox0
+  + device aoc_mbox1
+  + device aoc_mbox2
 + policy | label_prefix: wifi | info: yes
   + device pcie1
 + policy | label_prefix: exynos_fb | info: yes | dma_import: yes

@@ -6,6 +6,7 @@ deploy
 + option apps
 + option adb_usb
 + option wifi
++ option aoc
 + option gnss
 + option modem
 -

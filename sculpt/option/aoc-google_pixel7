@@ -1,0 +1,35 @@
+option
+
++ child aoc_files | binary: fs_rom | ram: 24M | caps: 100 | priority: driver
+  . the AoC's firmware and the settings of its driver from the store: in
+  . the proprietary bundle (lf proprietary import), aoc.bin of the vendor
+  . and aoc/settings with its exact size. Its server is the store's file
+  . system 'store.fs', as for gpu_firmware (option board): this child and
+  . pixel_aoc start once the store is in use. Its RAM holds the firmware
+  . (21 MiB)
+  + provides | + rom
+  + connect
+    + fs  | + child store.fs | prepend_resource: /proprietary
+    + rom | + parent
+
++ child pixel_aoc | binary: pixel_aoc | ram: 96M | caps: 600 | priority: driver | managing_system: yes
+  . the AoC, the always-on processor of the Pixel 7
+  . (repos/pixel/src/driver/aoc/pixel): it loads the AoC's firmware, which
+  . runs the drivers of the sensors, and offers the sensors' channels and
+  . the AoC's clock as device nodes to the sensor HAL of the pkg
+  . sensor_stack (lf depot install .../pkg/sensor_stack).
+  . managing_system: SMCs to Trusty through core's system control
+  + provides | + android_chardev
+  + config
+    + policy | label_prefix: sensor_stack
+      + node | prefix: acd-com.google.usf
+      + node | prefix: aoc_clock_and_kernel_boottime
+  + connect
+    + platform     | + child platform
+    + dma          | + child platform
+    + rm           | + parent
+    + rom dtb      | + parent | label: pixel_aoc-google_pixel7.dtb
+    + rom settings | + child aoc_files | label: aoc/settings
+    + rom aoc.bin  | + child aoc_files | label: vendor/firmware/aoc.bin
+    + rom          | + parent
+-

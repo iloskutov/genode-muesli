@@ -60,6 +60,11 @@
 #                       gpsd's store of time, position and orbits
 #                       (gldata.sto) in /data/vendor/gps with its other
 #                       files, which MüesliOS keeps
+#   aoc_settings <path> <aoc.bin>
+#                       the settings of the AoC driver 'pixel_aoc' at
+#                       <path> of the bundle: the exact size of the
+#                       vendor's firmware <aoc.bin> (a ROM dataspace is
+#                       page-rounded)
 #
 # The bundle is an uncompressed tar, first entry 'MANIFEST':
 #
@@ -275,7 +280,7 @@ class Factory:
 def read_recipe(path):
 	r = { 'device': None, 'tested': [], 'bad': [], 'init': [], 'file': [],
 	      'tree': [], 'prop': [], 'by_hand': [], 'rules': [], 'port': [],
-	      'voice_tuning': [], 'gnss_config': [] }
+	      'voice_tuning': [], 'gnss_config': [], 'aoc_settings': [] }
 	for n, line in enumerate(open(path), 1):
 		w = line.split('#', 1)[0].split()
 		if not w:
@@ -286,10 +291,11 @@ def read_recipe(path):
 		if w[0] == 'port' and len(w) == 4:
 			r['port'].append((w[1].lstrip('/'), w[2], w[3]))
 			continue
-		if w[0] in ('voice_tuning', 'gnss_config') and len(w) == 3:
+		if w[0] in ('voice_tuning', 'gnss_config', 'aoc_settings') and len(w) == 3:
 			r[w[0]].append((w[1].lstrip('/'), w[2]))
 			continue
-		if w[0] not in r or w[0] in ('rules', 'port', 'voice_tuning', 'gnss_config') or len(w) != 2:
+		if w[0] not in r or w[0] in ('rules', 'port', 'voice_tuning', 'gnss_config',
+		                             'aoc_settings') or len(w) != 2:
 			fail(f'{path}:{n}: bad line')
 		if w[0] == 'device':
 			r['device'] = w[1]
@@ -515,6 +521,17 @@ def cmd_build(a):
 				config = gnss_config(f.read())
 			with open(local, 'w') as f:
 				f.write(config)
+			entries.append((path, local))
+
+		for n, (path, firmware) in enumerate(recipe['aoc_settings']):
+			local_fw = src.fetch(firmware)
+			if not local_fw:
+				fail('aoc_settings ' + path + ': no ' + firmware)
+			local = os.path.join(tmp, f'aoc_settings.{n}')
+			with open(local, 'w') as f:
+				f.write('settings | aoc_log: no\n'
+				        f'+ firmware {os.path.basename(firmware)} | size: {os.path.getsize(local_fw)}\n'
+				        '-\n')
 			entries.append((path, local))
 		entries.sort()
 

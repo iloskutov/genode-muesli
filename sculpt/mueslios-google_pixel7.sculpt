@@ -60,6 +60,9 @@ build: driver/gnss/bcm47765 server/vfs
 # the copier of the proprietary bundle (lf proprietary import)
 build: app/proprietary_import
 
+# the AoC (option aoc), the sensors' processor
+build: driver/aoc/pixel
+
 # the modem's link (option modem), for the phone's daemons of the pkg
 # modem_stack
 build: driver/modem/pixel

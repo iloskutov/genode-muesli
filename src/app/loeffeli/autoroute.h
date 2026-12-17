@@ -28,7 +28,10 @@
  *                          daemons (option gnss)
  *   fs, fs:<name>          'default_fs_rw', the file system in use
  *   android_chardev:gnss   'bcm47765_gnss', the GNSS receiver (option gnss)
+ *   android_chardev:aoc    'pixel_aoc', the AoC with the sensors (option aoc)
  *   android_chardev        'pixel_modem', the modem's link (option modem)
+ *   android_binder         'sensor_stack', Android's ISensorManager of the
+ *                          pkg of that name (for gpsd of gnss_stack)
  *   rtc                    'rtc', the RTC driver (on the Pixel the
  *                          platform driver provides an Rtc as well)
  *   gpu                    'panthor_gpu', the GPU driver (option board of
@@ -46,7 +49,8 @@
  * The servers 'gui', 'model', 'report', 'default_fs_rw', 'network' and
  * 'rtc' are those of the base image (options muesli, muesli_gui, managed,
  * board), 'modem_fw' and 'pixel_modem' those of the option modem,
- * 'gnss_fs' and 'bcm47765_gnss' those of the option gnss.
+ * 'gnss_fs' and 'bcm47765_gnss' those of the option gnss, 'pixel_aoc'
+ * that of the option aoc, 'sensor_stack' a pkg.
  *
  * A route of the types below gives a pkg access to input, the screen's
  * content, or hardware: chosen by a rule, it is a permission that the
@@ -137,7 +141,10 @@ namespace Loeffeli::Autoroute {
 		if (type == "fs")                          return server_is("default_fs_rw");
 		if (type == "android_chardev" && label == "gnss")
 		                                           return server_is("bcm47765_gnss");
+		if (type == "android_chardev" && label == "aoc")
+		                                           return server_is("pixel_aoc");
 		if (type == "android_chardev")             return server_is("pixel_modem");
+		if (type == "android_binder")              return server_is("sensor_stack");
 		if (type == "rtc")                         return server_is("rtc");
 
 		if (type == "gpu")                         return server_is("panthor_gpu");
