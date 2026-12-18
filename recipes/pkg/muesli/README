@@ -12,6 +12,7 @@ that removes uninstalled packages from the depot. The base of the UI
 (option 'muesli_gui'): nitpicker, the event filter, the fonts, and
 menu_view with the dialog library for the lock screen.
 
-Built by repos/gems/run/sculpt.run through run/mueslios_qemu, which
-takes the archives of this list in place of pkg/sculpt, as released by
-Genode Labs: the pkg is not created as an archive.
+Built by repos/gems/run/sculpt.run through run/mueslios_qemu and
+run/mueslios_pixel, which take the archives of this list in place of
+pkg/sculpt, built from the tree (tool/mueslios_depot build): the pkg is
+not created as an archive.

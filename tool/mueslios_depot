@@ -6,23 +6,25 @@
 #
 # SPDX-License-Identifier: MIT
 #
-#   tool/mueslios_depot fetch|build|serve|stop|tamper|untamper
+#   tool/mueslios_depot hashes|build|serve|stop|tamper|untamper
 #
 #   BOARD (default virt_qemu_arm_v8a) is the image's board, google_pixel7
 #   for run/mueslios_pixel
 #
-#   fetch     the Genode archives of the image and of the phone's pkgs as
-#             Genode Labs released them, at the versions of the tree's
-#             recipes (tool/depot/download from depot.genode.org, signatures
-#             checked): bin, src and api archives, with the '.hash' files
-#             the depot tool takes as 'present'. An archive that is not
-#             published (e.g. dialog for arm_v8a) is built from the tree,
-#             which must have the released content of it; the archive of
-#             the board's base (core) is built from the tree with a version
-#             of its own, it is part of the image only. Nothing else comes
-#             from the tree: pixel7 changes libc, sandbox and init, the
-#             image builds them itself (.sculpt 'build:')
-#   build     depot user 'mueslitest' with a throwaway signing key, its
+#   The Genode archives of the image and of the phone's pkgs come from the
+#   tree, with its fixes, under the depot user of the pkgs
+#   ('iloskutov_pixel7'), not from Genode Labs' depot: the run scripts of
+#   the image take that user, the pkgs name '_'.
+#
+#   hashes    the recipe hashes of those archives (and of the APIs they use)
+#             for the tree's content, their versions kept: after a change of
+#             them in the tree (versions stay until publishing, as for the
+#             pkgs). Run it, commit the hash files, then 'build'.
+#   build     the Genode archives (an archive of the depot that differs
+#             from its recipe is built anew; after a change of an API, all
+#             of them), the core of the board with a version of its own
+#             (the phone's with the serial reset monitor), then
+#             depot user 'mueslitest' with a throwaway signing key, its
 #             pkgs 'muesli_hello', 'muesli_fs' and 'muesli_bundle' (lists
 #             the pkg muesli_hello, nothing else) (tool/depot/create) and
 #             an index for the image's version (sculpt.run
@@ -34,10 +36,10 @@
 #             the pkgs of the phone (the projects of 'goa_pkgs' of
 #             ../goa-packages, exported into <genode>/depot by 'goa export'
 #             beforehand) under their depot user 'iloskutov_pixel7' with an
-#             index of them, and the 'genodelabs' archives they list, all
-#             signed with the same throwaway key: the guest adds these users
-#             with the test key (the archives are those to be published, only
-#             the signatures differ)
+#             index of them, and the Genode archives they list, all signed
+#             with the same throwaway key: the guest adds these users with
+#             the test key (the archives are those to be published, only the
+#             signatures differ)
 #   serve     python3 http.server on 127.0.0.1:8580 over that public dir
 #             (http://10.0.2.2:8580 in the Qemu guest; SERVE_BIND=0.0.0.0
 #             for the phone on the LAN), pid file
@@ -165,6 +167,7 @@ content_hash()
 }
 
 # '<kind>/<name>' of the Genode archives of the image and of the phone's pkgs
+# (those with a recipe in the tree)
 genode_archives()
 {
 	{
@@ -173,71 +176,100 @@ genode_archives()
 			tr ' ' '\n' | grep -v '^$'
 		local goa_pkg
 		for goa_pkg in $goa_pkgs; do
-			sed -n 's#^genodelabs/##p' "$goa_dir/$goa_pkg/pkg/archives" 2>/dev/null
+			sed -n 's#^_/##p' "$goa_dir/$goa_pkg/pkg/archives" 2>/dev/null
 		done
-	} | sort -u
+	} | sort -u | while read -r item; do
+		[ -z "$(recipe_version "$item")" ] || echo "$item"
+	done
 }
 
-cmd_fetch()
+cmd_hashes()
 {
-	mkdir -p "$var_dir" && mkdir -p -m 700 "$GNUPGHOME"
+	mkdir -p "$var_dir"
+	local scratch=$var_dir/hashes_depot snapshot=$var_dir/hashes.versions
+	local archives="" item
 
-	local arch=arm_v8a item kind name version archives="" local_bins=""
 	for item in $(genode_archives); do
-		kind=${item%%/*}; name=${item#*/}
-		version=$(recipe_version "$item") || die "no recipe for $item"
-		case $kind in
-		src) archives="$archives genodelabs/bin/$arch/$name/$version genodelabs/src/$name/$version" ;;
-		raw) archives="$archives genodelabs/raw/$name/$version" ;;
-		pkg) archives="$archives genodelabs/pkg/$arch/$name/$version" ;;
-		esac
-	done
+		archives="$archives $goa_user/$item"; done
 
-	# one by one: the download tool stops at the first archive it misses
-	local archive
-	for archive in $archives; do
-		[ -d "$depot_dir/${archive/\/pkg\/$arch\//\/pkg\/}" ] && continue
-		if ! make -C "$genode_dir" -f tool/depot/download "$archive" > "$var_dir/download.log" 2>&1 ||
-		   grep -qi "error" "$var_dir/download.log"; then
-			case $archive in
-			*/bin/*) echo "not published: $archive, built from the tree"
-			         local_bins="$local_bins ${archive%/*}" ;;
-			*/src/*) ;;
-			*)       cat "$var_dir/download.log" >&2; die "cannot fetch $archive" ;;
-			esac
-		fi
-	done
+	local file
+	for file in "$genode_dir"/repos/*/recipes/*/*/hash; do
+		echo "$file $(cut -d' ' -f1 "$file")"; done > "$snapshot"
 
-	# '.hash' files: the depot tool takes an archive with one as present
-	local dir recipe
-	for dir in "$depot_dir"/genodelabs/{src,api,raw}/*/*; do
-		[ -d "$dir" ] && [ ! -f "$dir.hash" ] || continue
+	#
+	# The extract tool writes the hash of an archive that differs with a
+	# new version, which then also enters the 'used_apis' of the src
+	# archives that use an API: the versions are put back and the round
+	# repeats until no hash changes.
+	#
+	local round changed version
+	for round in 1 2 3 4 5; do
+		rm -rf "$scratch"
+		make -C "$genode_dir" -f tool/depot/extract -j16 DEPOT_DIR="$scratch" \
+		     UPDATE_VERSIONS=1 $archives > "$var_dir/hashes.log" 2>&1 ||
+			{ cat "$var_dir/hashes.log" >&2; die "extract failed"; }
+		changed=no
+		while read -r file version; do
+			[ "$(cut -d' ' -f1 "$file")" != "$version" ] || continue
+			echo "$version $(cut -d' ' -f2 "$file")" > "$file"
+			echo "hash of ${file#$genode_dir/}"
+			changed=yes
+		done < "$snapshot"
+		[ $changed = yes ] || break
+	done
+	[ $changed = no ] || die "hashes still change after $round rounds"
+	rm -rf "$scratch" "$snapshot"
+}
+
+
+# the Genode archives of the image and of the pkgs, and the board's core
+build_genode_archives()
+{
+	local arch=arm_v8a dir kind name version recipe api_changed=no
+	for dir in "$depot_dir/$goa_user"/{src,api,raw}/*/*; do
+		[ -d "$dir" ] || continue
 		kind=$(basename "$(dirname "$(dirname "$dir")")")
 		name=$(basename "$(dirname "$dir")")
-		recipe=$(ls "$genode_dir"/repos/*/recipes/$kind/$name/hash 2>/dev/null | head -1)
-		[ -n "$recipe" ] && [ "$(basename "$dir")" = "$(cut -d' ' -f1 "$recipe")" ] || continue
-		if [ "$(content_hash "$dir")" = "$(cut -d' ' -f2 "$recipe")" ]; then
-			content_hash "$dir" > "$dir.hash"
-		else
-			echo "differs from its recipe: ${dir#$depot_dir/}" >&2
-		fi
+		version=$(basename "$dir")
+		recipe=$(ls "$genode_dir"/repos/*/recipes/$kind/$name/hash 2>/dev/null | head -1) || true
+		[ -n "$recipe" ] && [ "$version" = "$(cut -d' ' -f1 "$recipe")" ] || continue
+		# the hash at extraction: building a port regenerates files in its
+		# src archive (autoreconf), so its content differs afterwards
+		[ "$(cat "$dir.hash" 2>/dev/null || content_hash "$dir")" != "$(cut -d' ' -f2 "$recipe")" ] ||
+			continue
+		echo "differs from its recipe, built anew: $goa_user/$kind/$name/$version"
+		rm -rf "$dir" "$dir.hash" "$depot_dir/$goa_user/bin/$arch/$name/$version"
+		[ "$kind" != api ] || api_changed=yes
 	done
 
-	[ -z "$local_bins" ] ||
-		make -C "$genode_dir" -f tool/depot/create -j16 $local_bins
+	local targets="" item
+	for item in $(genode_archives); do
+		kind=${item%%/*}; name=${item#*/}
+		case $kind in
+		src) targets="$targets $goa_user/bin/$arch/$name"
+		     [ $api_changed = no ] ||
+		         rm -rf "$depot_dir/$goa_user/bin/$arch/$name/$(recipe_version "$item")" ;;
+		raw) targets="$targets $goa_user/raw/$name" ;;
+		pkg) targets="$targets $goa_user/pkg/$arch/$name" ;;
+		esac
+	done
+	make -C "$genode_dir" -f tool/depot/create -j16 $targets
 
 	# core of the image, a version of its own; the phone's with the serial
-	# reset monitor (REBOOT=serial), as every image of the phone
+	# reset monitor (REBOOT=serial), as every image of the phone. Its src
+	# is extracted anew each time (FORCE=1), which gives a new version when
+	# the tree changed; only then is it built (REBUILD=).
 	local reboot=""
 	[ "$board" = google_pixel7 ] && reboot="REBOOT=serial"
-	make -C "$genode_dir" -f tool/depot/create -j16 UPDATE_VERSIONS=1 $reboot \
-	     "genodelabs/bin/$arch/base-hw-$board"
+	make -C "$genode_dir" -f tool/depot/create -j16 UPDATE_VERSIONS=1 \
+	     FORCE=1 REBUILD= $reboot "$goa_user/bin/$arch/base-hw-$board"
 }
 
 
 cmd_build()
 {
 	mkdir -p "$var_dir"
+	build_genode_archives
 	gen_key
 
 	mkdir -p "$depot_dir/$user"
@@ -258,6 +290,8 @@ cmd_build()
 		local path=$goa_user/pkg/${goa_pkg##*/}/$(goa_version $goa_pkg)
 		[ -d "$depot_dir/$path" ] ||
 			die "missing $depot_dir/$path, run 'goa export -C $goa_pkg' in $goa_dir"
+		! grep -q "^genodelabs/" "$depot_dir/$path/archives" ||
+			die "$path lists archives of Genode Labs' depot, name them '_/' in $goa_pkg/pkg/archives"
 		goa_paths="$goa_paths $path"
 	done
 	mkdir -p "$depot_dir/$goa_user/index"
@@ -277,18 +311,15 @@ cmd_build()
 	# dirs of the repositories, so the depot users are added as an extra
 	# repository that is generated here and never committed. It comes
 	# first, so that its test key signs the archives of 'iloskutov_pixel7'
-	# and 'genodelabs' too, not the keys of the tree.
+	# too, not the key of the tree.
 	#
 	local rep_dir=$var_dir/rep
 	mkdir -p "$rep_dir/sculpt/depot"
 	ln -sfn "$depot_dir/$user" "$rep_dir/sculpt/depot/$user"
-	local test_user
-	for test_user in $goa_user genodelabs; do
-		rm -rf "$rep_dir/sculpt/depot/$test_user"
-		mkdir -p "$rep_dir/sculpt/depot/$test_user"
-		cp "$pubkey" "$rep_dir/sculpt/depot/$test_user/pubkey"
-		echo "$guest_url" > "$rep_dir/sculpt/depot/$test_user/download"
-	done
+	rm -rf "$rep_dir/sculpt/depot/$goa_user" "$rep_dir/sculpt/depot/genodelabs"
+	mkdir -p "$rep_dir/sculpt/depot/$goa_user"
+	cp "$pubkey" "$rep_dir/sculpt/depot/$goa_user/pubkey"
+	echo "$guest_url" > "$rep_dir/sculpt/depot/$goa_user/download"
 	local repositories
 	repositories=$(repositories)
 
@@ -424,12 +455,12 @@ open(path, "wb").write(data)' "$archive"
 
 
 case "${1:-}" in
-fetch)    cmd_fetch    ;;
+hashes)   cmd_hashes   ;;
 build)    cmd_build    ;;
 serve)    cmd_serve    ;;
 stop)     cmd_stop     ;;
 tamper)   cmd_tamper   ;;
 untamper) cmd_untamper ;;
 index)    cmd_index "${2:-}" ;;
-*)        echo "usage: $0 fetch|build|serve|stop|tamper|untamper|index v1|v2" >&2; exit 2 ;;
+*)        echo "usage: $0 hashes|build|serve|stop|tamper|untamper|index v1|v2" >&2; exit 2 ;;
 esac

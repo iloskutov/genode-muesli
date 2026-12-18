@@ -14,7 +14,7 @@
 # import <bundle>' from a bundle made on the PC (tool/proprietary_bundle)
 # once the storage is in use.
 #
-#   repos/muesli/tool/mueslios_depot fetch     (BOARD=google_pixel7)
+#   repos/muesli/tool/mueslios_depot build     (BOARD=google_pixel7)
 #   repos/pixel/tool/device_test mueslios_pixel 600
 #
 #   export ADB_LIBUSB=0
@@ -37,6 +37,12 @@ foreach repo { ports dde_bsd } {
 	if {[lsearch $repositories [genode_dir]/repos/$repo] < 0} {
 		lappend repositories [genode_dir]/repos/$repo } }
 set ::env(REPOSITORIES) [join $repositories " "]
+
+#
+# The image's archives are built from the tree under the depot user of the
+# pkgs (tool/mueslios_depot build), not taken from Genode Labs' depot
+#
+proc depot_user {} { return iloskutov_pixel7 }
 
 rename import_from_depot import_from_depot_of_sculpt
 proc import_from_depot { args } {
@@ -80,7 +86,7 @@ proc build_boot_image { args } {
 # monitor (REBOOT=serial), as every image of the phone, so that device_test
 # can reset it: an archive without it (or none) is built anew
 #
-set core_archive genodelabs/bin/arm_v8a/base-hw-google_pixel7
+set core_archive [depot_user]/bin/arm_v8a/base-hw-google_pixel7
 set core_lib [depot_dir]/$core_archive/[_current_depot_archive_version src base-hw-google_pixel7]/core-hw-google_pixel7.a
 if {![file exists $core_lib] || [catch { exec grep -q Rsbm $core_lib }]} {
 	puts "building $core_archive with REBOOT=serial"

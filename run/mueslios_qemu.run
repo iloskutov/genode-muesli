@@ -28,19 +28,18 @@
 # the PC's 127.0.0.1:8580 (http://10.0.2.2:8580 for nic1) during the run;
 # the server is stopped at the end, also on a failure.
 #
-#   repos/muesli/tool/mueslios_depot fetch
+#   repos/muesli/tool/mueslios_depot build
 #   cd build/arm_v8a && make run/mueslios_qemu KERNEL=hw BOARD=virt_qemu_arm_v8a
 #
 # SCULPT=mueslios_dev builds the dev image (run/mueslios_dev.inc): the same
 # with screen_dev for screenshots and input like the user's; the check then
 # drives the PIN pad with it (dev_screen), the normal image's refuses it.
 #
-# The Genode archives are those released by Genode Labs: 'mueslios_depot
-# fetch' downloads them (once, and after a version of the tree changed),
-# with the core of the board built from the tree. The image builds init,
-# sandbox and libc from the tree ('build:' of the .sculpt file), which
-# pixel7 changes. No --depot-auto-update: it would build Genode's archives
-# from the tree under the released versions.
+# The Genode archives are built from the tree under the depot user of the
+# pkgs, 'iloskutov_pixel7', with the core of the board: 'mueslios_depot
+# build' (after a change of them in the tree, 'mueslios_depot hashes'
+# first). No --depot-auto-update: it would give the changed archives new
+# versions.
 # CHECK=no skips the check and keeps Qemu running (the depot is served).
 # QEMU_DISPLAY=gtk (or sdl) shows the panel in a window: F12 is the power
 # key, F10 and F9 the volume keys, the pointer touches.
@@ -63,12 +62,14 @@ foreach repo { ports dde_bsd } {
 set ::env(REPOSITORIES) [join $repositories " "]
 
 #
+# The image's archives are built from the tree under the depot user of the
+# pkgs (tool/mueslios_depot build), not taken from Genode Labs' depot
+#
+proc depot_user {} { return iloskutov_pixel7 }
+
+#
 # The archives of pkg/muesli in place of pkg/sculpt, at the versions of
-# the tree's recipes. The image takes Genode's archives as released
-# (tool/depot/download), so pkg/muesli is not created as an archive: the
-# depot tool would extract the released archives of its list from the
-# tree again, where pixel7 changed some of them (built from the tree for
-# the image by the .sculpt file instead).
+# the tree's recipes
 #
 rename import_from_depot import_from_depot_of_sculpt
 proc import_from_depot { args } {
