@@ -30,6 +30,7 @@
 #include <network.h>
 #include <data.h>
 #include <gnss.h>
+#include <cellid.h>
 #include <proprietary.h>
 #include <phone_data.h>
 #include <lock.h>
@@ -85,6 +86,9 @@ namespace Loeffeli {
 		{ "gnss", Gnss::synopsis,
 		  "GNSS (location): switch it on or off, its fix, the satellites\n      in view",
 		  Gnss::command },
+		{ "cellid", Cellid::synopsis,
+		  "the cell database of the location service: its cells per\n      country, import a file of OpenCellID downloaded by the user",
+		  Cellid::command },
 		{ "network", Network::synopsis,
 		  "the wired network driver (on Qemu the second card): switch it\n      on or off, the uplink's IPv4 address",
 		  Network::command },
