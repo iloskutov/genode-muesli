@@ -7,6 +7,7 @@ deploy
 + option adb_usb
 + option wifi
 + option aoc
++ option audio
 + option gnss
 + option modem
 -

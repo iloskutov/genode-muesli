@@ -27,6 +27,8 @@ config | rtc: yes | cpufreq: yes | power: yes
   + device aoc_mbox0
   + device aoc_mbox1
   + device aoc_mbox2
++ policy | label_prefix: pixel_audio | info: yes
+  + device spi7
 + policy | label_prefix: wifi | info: yes
   + device pcie1
 + policy | label_prefix: exynos_fb | info: yes | dma_import: yes

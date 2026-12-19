@@ -17,10 +17,18 @@ option
   . (repos/pixel/src/driver/aoc/pixel): it loads the AoC's firmware, which
   . runs the drivers of the sensors, and offers the sensors' channels and
   . the AoC's clock as device nodes to the sensor HAL of the pkg
-  . sensor_stack (lf depot install .../pkg/sensor_stack).
+  . sensor_stack (lf depot install .../pkg/sensor_stack), and the AoC's
+  . audio services to the audio driver pixel_audio (option audio) through
+  . an Aoc session.
   . managing_system: SMCs to Trusty through core's system control
-  + provides | + android_chardev
+  + provides
+    + android_chardev
+    + aoc
   + config
+    + policy | label_prefix: pixel_audio
+      + service | prefix: audio_
+      + service | name: ultrasonic_capture
+      + service | name: decoder_eof
     + policy | label_prefix: sensor_stack
       + node | prefix: acd-com.google.usf
       + node | prefix: aoc_clock_and_kernel_boottime

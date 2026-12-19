@@ -65,6 +65,16 @@
 #                       <path> of the bundle: the exact size of the
 #                       vendor's firmware <aoc.bin> (a ROM dataspace is
 #                       page-rounded)
+#   mixer_paths <path> <mixer_paths.xml>
+#                       the path table of 'audio_control' at <path> of the
+#                       bundle, made by repos/pixel/tool/mixer_paths_to_hid.py
+#                       from the vendor's mixer paths
+#   audio_settings <path> <bundle path>...
+#                       the settings of the audio driver 'pixel_audio' at
+#                       <path> of the bundle: the exact size of each file of
+#                       the bundle it loads as firmware (named by its file
+#                       name), the vendor's or one the bundle makes (the
+#                       voice tuning)
 #
 # The bundle is an uncompressed tar, first entry 'MANIFEST':
 #
@@ -280,7 +290,8 @@ class Factory:
 def read_recipe(path):
 	r = { 'device': None, 'tested': [], 'bad': [], 'init': [], 'file': [],
 	      'tree': [], 'prop': [], 'by_hand': [], 'rules': [], 'port': [],
-	      'voice_tuning': [], 'gnss_config': [], 'aoc_settings': [] }
+	      'voice_tuning': [], 'gnss_config': [], 'aoc_settings': [],
+	      'mixer_paths': [], 'audio_settings': [] }
 	for n, line in enumerate(open(path), 1):
 		w = line.split('#', 1)[0].split()
 		if not w:
@@ -291,11 +302,16 @@ def read_recipe(path):
 		if w[0] == 'port' and len(w) == 4:
 			r['port'].append((w[1].lstrip('/'), w[2], w[3]))
 			continue
-		if w[0] in ('voice_tuning', 'gnss_config', 'aoc_settings') and len(w) == 3:
+		if w[0] in ('voice_tuning', 'gnss_config', 'aoc_settings',
+		            'mixer_paths') and len(w) == 3:
 			r[w[0]].append((w[1].lstrip('/'), w[2]))
 			continue
+		if w[0] == 'audio_settings' and len(w) >= 3:
+			r[w[0]].append((w[1].lstrip('/'), [ x.lstrip('/') for x in w[2:] ]))
+			continue
 		if w[0] not in r or w[0] in ('rules', 'port', 'voice_tuning', 'gnss_config',
-		                             'aoc_settings') or len(w) != 2:
+		                             'aoc_settings', 'mixer_paths',
+		                             'audio_settings') or len(w) != 2:
 			fail(f'{path}:{n}: bad line')
 		if w[0] == 'device':
 			r['device'] = w[1]
@@ -532,6 +548,32 @@ def cmd_build(a):
 				f.write('settings | aoc_log: no\n'
 				        f'+ firmware {os.path.basename(firmware)} | size: {os.path.getsize(local_fw)}\n'
 				        '-\n')
+			entries.append((path, local))
+
+		mixer_paths_to_hid = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+		                                  '../../pixel/tool/mixer_paths_to_hid.py')
+		for n, (path, xml) in enumerate(recipe['mixer_paths']):
+			local_xml = src.fetch(xml)
+			if not local_xml:
+				fail('mixer_paths ' + path + ': no ' + xml)
+			local = os.path.join(tmp, f'mixer_paths.{n}')
+			r = subprocess.run([ sys.executable, '-I', mixer_paths_to_hid, local_xml,
+			                     '-o', local ], capture_output=True, text=True)
+			if r.returncode:
+				fail('mixer_paths_to_hid: ' + r.stderr.strip())
+			entries.append((path, local))
+
+		bundled = dict(entries)
+		for n, (path, names) in enumerate(recipe['audio_settings']):
+			local = os.path.join(tmp, f'audio_settings.{n}')
+			with open(local, 'w') as f:
+				f.write('settings\n')
+				for name in names:
+					if name not in bundled:
+						fail('audio_settings ' + path + ': not in the bundle: ' + name)
+					f.write(f'+ firmware {os.path.basename(name)} | '
+					        f'size: {os.path.getsize(bundled[name])}\n')
+				f.write('-\n')
 			entries.append((path, local))
 		entries.sort()
 

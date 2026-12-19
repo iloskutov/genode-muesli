@@ -63,6 +63,10 @@ build: app/proprietary_import
 # the AoC (option aoc), the sensors' processor
 build: driver/aoc/pixel
 
+# the audio of calls (option audio): the AoC's sound card and the
+# amplifiers, a client of pixel_aoc, its mixer and the audio policy
+build: driver/audio/pixel server/record_play_mixer app/audio_control
+
 # the modem's link (option modem), for the phone's daemons of the pkg
 # modem_stack
 build: driver/modem/pixel
