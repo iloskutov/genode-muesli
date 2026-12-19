@@ -5,11 +5,12 @@
  * GNSS is its own option /model/option/gnss: the receiver's driver and the
  * state directory of the phone's daemons, all 'enabled: no' in the image
  * (not in the board option, as WiFi). The daemons that compute the fixes
- * are the pkg gnss_stack, installed as the child 'gnss_stack' of the
- * deploy (lf depot install). The requests
+ * are part of the pkg location (the position service of the apps),
+ * installed as the child 'location' of the deploy (lf depot install). The
+ * requests
  *
  *   gnss_on   set 'enabled' of every child of the option and of the
- *             deploy's child gnss_stack, and add the option to
+ *             deploy's child location, and add the option to
  *             /model/deploy if a deploy saved before the image had GNSS
  *             lacks it
  *   gnss_off  clear it: depot_deploy stops the children
@@ -54,7 +55,7 @@ class Chacheli::Gnss : Noncopyable
 		static constexpr char const *option_path = "/model/option/gnss";
 		static constexpr char const *state_path  = "/report/channel/gnss_state";
 		static constexpr char const *deploy_path = "/model/deploy";
-		static constexpr char const *stack_name  = "gnss_stack";
+		static constexpr char const *stack_name  = "location";
 
 		enum class Enabled { MISSING, NO, PARTLY, YES };
 
@@ -88,7 +89,7 @@ class Chacheli::Gnss : Noncopyable
 		}
 
 		/**
-		 * Call 'fn' with the deploy's child gnss_stack if installed
+		 * Call 'fn' with the deploy's child location if installed
 		 */
 		void _with_stack(auto const &fn)
 		{

@@ -31,7 +31,7 @@
  *   android_chardev:aoc    'pixel_aoc', the AoC with the sensors (option aoc)
  *   android_chardev        'pixel_modem', the modem's link (option modem)
  *   android_binder         'sensor_stack', Android's ISensorManager of the
- *                          pkg of that name (for gpsd of gnss_stack)
+ *                          pkg of that name (for gpsd of location)
  *   rtc                    'rtc', the RTC driver (on the Pixel the
  *                          platform driver provides an Rtc as well)
  *   gpu                    'panthor_gpu', the GPU driver (option board of

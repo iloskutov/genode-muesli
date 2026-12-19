@@ -4,12 +4,12 @@ option
   . the GNSS receiver (repos/pixel/src/driver/gnss/bcm47765): its device
   . nodes for the phone's own daemons lhd and gpsd. 'lf gnss on' and the
   . Location switch of Settings enable every child of this option
-  . (chacheli/gnss.h) and the child gnss_stack of the deploy, the pkg of
-  . the daemons that compute the fixes and report the channel gnss_state
-  . (lf depot install .../pkg/gnss_stack)
+  . (chacheli/gnss.h) and the child location of the deploy, the pkg of
+  . the position service with the daemons that compute the fixes and
+  . report the channel gnss_state (lf depot install .../pkg/location)
   + provides | + android_chardev
   + config
-    + policy | label_prefix: gnss_stack
+    + policy | label_prefix: location
       + node | name: ttyBCM
       + node | prefix: bbd_
       + node | name: nstandby
@@ -24,14 +24,14 @@ option
     + rom         | + parent
 
 + child gnss_fs | binary: vfs | ram: 16M | caps: 150 | priority: driver | enabled: no
-  . the state directory of the daemons of gnss_stack: their files on the
+  . the state directory of the daemons of location: their files on the
   . storage in use (/gnss, made at the first start), e.g. gpsd's store of
   . time, position and orbits (gldata.sto), which makes its next start a
   . warm one, and 'null' files for the messages of gpsd to the GNSS HAL
   . ('jni') and of lhd to chd, which are not there: on Linux, the open
   . waits or fails without a reader, a pipe would fill and its writer wait
   . forever. The pipes between the daemons are rings of android_fifo in
-  . gnss_stack.
+  . location.
   + provides | + fs
   + config
     + vfs
@@ -41,7 +41,7 @@ option
         + null | name: .flp.interface.pipe.to_jni
       + dir data | + fs | label: data -> /
       + import | + dir data | + dir gnss | + inline .keep | : keep
-    + policy | label_prefix: gnss_stack | root: / | writeable: yes
+    + policy | label_prefix: location | root: / | writeable: yes
   + connect
     + fs  | + child default_fs_rw
     + rom | + parent

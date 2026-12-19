@@ -4,7 +4,7 @@
 # 'test-android_pipe' of 'goa-packages' runs under 'android_loader' twice,
 # as the writer and the reader of two fifos, rings in shared memory of the
 # broker 'android_fifo' (loader config '+ fifo | path: ... | label: ...'),
-# as lhd and gpsd of 'gnss_stack' use them. The writer sends framed messages in bursts
+# as lhd and gpsd of the pkg 'location' use them. The writer sends framed messages in bursts
 # at rates that double every 4 s and reports per rate the messages it got
 # out and its longest write, the reader the messages per second and the
 # time in select(). 'fxt_trace' traces the three, with the context
