@@ -12,7 +12,7 @@ option
     + fs  | + child store.fs | prepend_resource: /proprietary
     + rom | + parent
 
-+ child pixel_aoc | binary: pixel_aoc | ram: 96M | caps: 600 | priority: driver | managing_system: yes
++ child pixel_aoc | binary: pixel_aoc | ram: 32M | caps: 600 | priority: driver | managing_system: yes
   . the AoC, the always-on processor of the Pixel 7
   . (repos/pixel/src/driver/aoc/pixel): it loads the AoC's firmware, which
   . runs the drivers of the sensors, and offers the sensors' channels and

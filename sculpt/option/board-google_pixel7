@@ -210,7 +210,7 @@ option
     + fs          | + child store.fs
     + rom         | + parent
 
-+ child exynos_ufs | binary: exynos_ufs | ram: 128M | caps: 500 | priority: driver
++ child exynos_ufs | binary: exynos_ufs | ram: 32M | caps: 500 | priority: driver
   . the phone's storage, unit sda (its GPT holds 'userdata')
   + provides | + block
   + config
@@ -252,7 +252,7 @@ option
     + report | + child report
     + rom    | + parent
 
-+ child exynos_fb | binary: exynos_fb | ram: 128M | caps: 500 | priority: driver
++ child exynos_fb | binary: exynos_fb | ram: 64M | caps: 500 | priority: driver
   . the panel, 1080x2400; on or off as the lock screen reports it (report
   . "display" of lock, option muesli_gui), as in the phone demo; the
   . display reads gui's capture buffers through the display SysMMU (two
@@ -267,7 +267,7 @@ option
     + rom dtb     | + parent | label: exynos_fb-google_pixel7.dtb
     + rom         | + parent
 
-+ child ft3658_touch | binary: ft3658_touch | ram: 32M | caps: 300 | priority: driver
++ child ft3658_touch | binary: ft3658_touch | ram: 8M | caps: 300 | priority: driver
   + connect
     + platform    | + child platform
     + dma         | + child platform
