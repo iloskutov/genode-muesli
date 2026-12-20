@@ -17,14 +17,17 @@
  *
  * edit the model as Sculpt's manager does; 'lf configs save' keeps the
  * choice. The state comes from the channel 'gnss_state' of the daemons
- * (/report/channel/gnss_state), which the location app shows as well. The
- * status is part of the report "settings":
+ * (/report/channel/gnss_state), which the location app shows as well, and
+ * what the location service uses for its clients from its channel
+ * 'location_state'. The status is part of the report "settings":
  *
- *   + gnss | enabled: yes | active: yes | fix: 3d | used: 8 | visible: 12
+ *   + gnss | enabled: yes | use: gnss | clients: 1 | active: yes | fix: 3d | used: 8 | visible: 12
  *
- * 'enabled' is "missing" if the image has no such option. 'active' tells
- * that the receiver runs: the daemons run it only while an app requests
- * positions.
+ * 'enabled' is "missing" if the image has no such option. 'use' is none
+ * without a client of the location service, cell while its clients get
+ * positions from the cells, gnss while one asks for GNSS. 'active' tells
+ * that the receiver runs: the daemons run it only while a client asks for
+ * GNSS.
  */
 
 /*
@@ -54,6 +57,7 @@ class Chacheli::Gnss : Noncopyable
 
 		static constexpr char const *option_path = "/model/option/gnss";
 		static constexpr char const *state_path  = "/report/channel/gnss_state";
+		static constexpr char const *use_path    = "/report/channel/location_state";
 		static constexpr char const *deploy_path = "/model/deploy";
 		static constexpr char const *stack_name  = "location";
 
@@ -106,6 +110,9 @@ class Chacheli::Gnss : Noncopyable
 
 		Sculpt::Vfs::Handler<Gnss> _state_handler {
 			_vfs, state_path, *this, &Gnss::_handle };
+
+		Sculpt::Vfs::Handler<Gnss> _use_handler {
+			_vfs, use_path, *this, &Gnss::_handle };
 
 		Answer _switch(bool on)
 		{
@@ -183,6 +190,13 @@ class Chacheli::Gnss : Noncopyable
 				                     : e == Enabled::PARTLY  ? "partly" : "yes");
 				if (e == Enabled::NO || e == Enabled::MISSING)
 					return;
+				Value    use     { "none" };
+				unsigned clients = 0;
+				_use_handler.with_node([&] (Node const &state) {
+					use     = state.attribute_value("use", use);
+					clients = state.attribute_value("clients", 0u); });
+				g.attribute("use",     use);
+				g.attribute("clients", clients);
 				_state_handler.with_node([&] (Node const &state) {
 					g.attribute("active",  state.attribute_value("active", false));
 					g.attribute("fix",     state.attribute_value("fix", Value("none")));
