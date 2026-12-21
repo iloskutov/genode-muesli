@@ -14,7 +14,7 @@ option
     + rom nitpicker   | + parent
     + rom config      | + child model | label: child/gui
     + rom focus       | + child gui_focus
-    + rom display     | + child report | label: lock/display
+    + rom display     | + child lock_report | label: lock/display
     + report touch    | + child gui_activity
     + report keystate | + child gui_activity
     + report          | + child report
@@ -50,7 +50,7 @@ option
   |     + then | + attribute label | value: focus
   |     + else | + attribute label | value: lock ->
   + connect
-    + rom lock_state | + child report | label: lock/state
+    + rom lock_state | + child lock_report | label: lock/state
 
 + child gui_activity | binary: report_rom | ram: 1M | caps: 100 | priority: driver
   . the touch and key reports of gui, only for lock's idle timeout: they
@@ -72,11 +72,39 @@ option
   . "display" switches the panel and the GUI server (black, no sync)
   + config | pin: 1234 | pin_rom: yes | idle_s: 30 | width: 1080 | height: 2400 | lock_key: KEY_POWER
   + connect
-    + gui          | + child gui
-    + fs           | + child font
-    + report       | + child report
-    + rom pin      | + child model | label: child/lock
-    + rom touch    | + child gui_activity
-    + rom keystate | + child gui_activity
-    + rom          | + parent
+    + gui            | + child gui
+    + fs             | + child font
+    + report display | + child lock_report
+    + report state   | + child lock_report
+    + report         | + child report
+    + rom pin        | + child model | label: child/lock
+    + rom touch      | + child gui_activity
+    + rom keystate   | + child gui_activity
+    + rom            | + parent
+
++ child lock_report | binary: report_rom | ram: 1M | caps: 100 | priority: driver
+  . the lock's reports "display" and "state", kept in memory apart from
+  . the report server of all others, so that the screen, the panel, and
+  . the focus of the unlock do not wait for it; lock_report_copy puts them
+  . into /report/lock for lf
+  + provides
+    + rom
+    + report
+  + config
+    + policy | label: lock/display | report: lock -> display
+    + policy | label: lock/state   | report: lock -> state
+  + connect
+    + rom | + parent
+
++ child lock_report_copy | binary: rom_reporter | ram: 1M | caps: 100
+  . the copies of /report/lock: when the report server is stuck, only
+  . they are
+  + config
+    + rom | label: display
+    + rom | label: state
+  + connect
+    + rom display    | + child lock_report | label: lock/display
+    + rom state      | + child lock_report | label: lock/state
+    + report display | + child report      | label: lock -> display
+    + report state   | + child report      | label: lock -> state
 -

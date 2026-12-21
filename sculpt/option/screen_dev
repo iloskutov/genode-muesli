@@ -18,7 +18,7 @@ option
     + event          | + child gui
     + fs             | + child default_fs_rw
     + rom request    | + child model  | label: child/screen_dev
-    + rom display    | + child report | label: lock/display
+    + rom display    | + child lock_report | label: lock/display
     + report         | + child report
     + rom vfs.lib.so | + parent | label: vfs.lib.so
     + rom            | + parent

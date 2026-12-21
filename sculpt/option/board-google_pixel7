@@ -15,7 +15,7 @@ option
     + irq                 | + parent
     + rom config          | + child model  | label: child/platform
     + rom devices         | + parent
-    + rom cpufreq_request | + child report | label: cpu_placer/cpufreq_request
+    + rom cpufreq_request | + child board_report | label: cpu_placer/cpufreq_request
     + report              | + child report
     + rm                  | + parent
     + rom                 | + parent
@@ -66,8 +66,21 @@ option
     + rom sched_trace | + parent | label: sched_trace
     + rom cpufreq | + child report | label: platform/cpufreq
     + rom gpu_load | + child report | label: panthor_gpu/gpu_load
+    + report cpufreq_request | + child board_report
     + report      | + child report
     + rom         | + parent
+
++ child board_report | binary: report_rom | ram: 1M | caps: 100 | priority: driver
+  . cpu_placer's requests of clocks to the platform driver, kept in memory
+  . apart from the report server of all others: the platform driver must
+  . not wait for it, it kicks the watchdog
+  + provides
+    + rom
+    + report
+  + config
+    + policy | label: cpu_placer/cpufreq_request | report: cpu_placer -> cpufreq_request
+  + connect
+    + rom | + parent
 
 + child gs201_pio | binary: gs201_pio | ram: 2M | caps: 150 | priority: driver
   . the pins of the drivers below (repos/muesli/run/pixel_board.inc), of
@@ -258,7 +271,7 @@ option
   . display reads gui's capture buffers through the display SysMMU (two
   . capture sessions: 32M more RAM; 'dma_import' of sculpt/platform)
   + connect
-    + rom config  | + child report | label: lock/display
+    + rom config  | + child lock_report | label: lock/display
     + platform    | + child platform
     + dma         | + child platform
     + pin_state   | + child gs201_pio
