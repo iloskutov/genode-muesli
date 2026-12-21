@@ -64,6 +64,13 @@
  *       + report call_state | + child report | label: channel -> call_state
  *       + rom    call_state | + child report | label: channel/call_state
  *
+ * The ROMs of the shell, the pkg that reports the channel of the apps
+ * ('apps_report' of /model/manager), come from the server 'shell_rom' of
+ * /model/manager instead, if given: an fs_rom of their own on /report, so
+ * that a ROM server stuck by another pkg leaves the shell working:
+ *
+ *       + rom    call_state | + child shell_reports | label: channel/call_state
+ *
  * Except the report 'state': the state report of a pkg that is an init
  * (with its children's RAM) keeps its label, the file
  * /report/<child>/state, which 'lf components' shows as the child's tree:
@@ -147,6 +154,9 @@ class Chacheli::Install : Noncopyable
 		Apps              &_apps;
 
 		Sculpt::Runtime_config _runtime_config { _alloc };
+
+		/* the server of the shell's channel ROMs, the shell's channel 'apps' */
+		Name _shell_rom { }, _apps_channel { };
 
 		/* the pkg of the last 'prepare' with its blueprint */
 		Constructible<Component> _construction { };
@@ -429,33 +439,53 @@ class Chacheli::Install : Noncopyable
 				if (caps && caps != c.caps)
 					g.attribute("caps", caps);
 
+				bool shell = false;
+				c.connect.for_each([&] (Sculpt::Connection const &conn) {
+					if (conn.required == Service::Type::REPORT
+					 && conn.required_name == _apps_channel && _channel(conn))
+						shell = true; });
+
+				Name const rom_server = (shell && _shell_rom.valid())
+				                      ? _shell_rom : Name("report");
+
 				g.tabular_node("connect", [&] {
 					c.connect.for_each([&] (Sculpt::Connection const &conn) {
-						if (!_gen_channel(g, conn))
+						if (!_gen_channel(g, conn, rom_server))
 							conn.generate(g); });
 					_gen_mesa_driver(g, c); });
 			});
 		}
 
 		/**
-		 * A named ROM or report to the report server as its channel
+		 * Whether 'conn' is a named ROM or report to the report server
+		 */
+		static bool _channel(Sculpt::Connection const &conn)
+		{
+			bool const rom = (conn.required == Service::Type::ROM);
+			return (rom || conn.required == Service::Type::REPORT)
+			    && conn.required_name.valid() && conn.required_name != "state"
+			    && conn.selected_service.constructed()
+			    && conn.selected_service->server == "report"
+			    && !conn.selected_service->name.valid();
+		}
+
+		/**
+		 * A named ROM or report to the report server as its channel, a ROM
+		 * from 'rom_server'
 		 *
 		 * \return  false if 'conn' is no channel
 		 */
-		static bool _gen_channel(Generator &g, Sculpt::Connection const &conn)
+		static bool _gen_channel(Generator &g, Sculpt::Connection const &conn,
+		                         Name const &rom_server)
 		{
-			bool const rom = (conn.required == Service::Type::ROM);
-			if ((!rom && conn.required != Service::Type::REPORT)
-			 || !conn.required_name.valid() || conn.required_name == "state"
-			 || !conn.selected_service.constructed()
-			 || conn.selected_service->server != "report"
-			 || conn.selected_service->name.valid())
+			if (!_channel(conn))
 				return false;
 
+			bool const rom = (conn.required == Service::Type::ROM);
 			g.node(Service::node_type(conn.required), [&] {
 				g.attribute("name", conn.required_name);
 				g.node("child", [&] {
-					g.attribute("name",  "report");
+					g.attribute("name",  rom ? rom_server : Name("report"));
 					g.attribute("label", rom ? Id("channel/",    conn.required_name)
 					                         : Id("channel -> ", conn.required_name)); }); });
 			return true;
@@ -605,6 +635,16 @@ class Chacheli::Install : Noncopyable
 		{ }
 
 		bool busy() const { return _prepare.constructed() || _deploy.constructed(); }
+
+		/**
+		 * The server of the ROMs of the shell, the pkg that reports the
+		 * channel 'apps_channel' (invalid: 'report')
+		 */
+		void shell_rom(Name const &server, Name const &apps_channel)
+		{
+			_shell_rom    = server;
+			_apps_channel = apps_channel;
+		}
 
 		/**
 		 * The pkg of the last 'prepare' until its deploy ran, invalid if none

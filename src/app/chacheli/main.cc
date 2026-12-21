@@ -469,8 +469,17 @@ struct Chacheli::Main : Action, Managed_option::Children, Download::Action
 
 void Chacheli::Main::_handle_manager(Node const &manager)
 {
-	_apps.report_path(manager.attribute_value("apps_report",
-		Apps::Path("channel/apps")));
+	Apps::Path const apps_report = manager.attribute_value("apps_report",
+		Apps::Path("channel/apps"));
+	_apps.report_path(apps_report);
+
+	/* the channel of the shell's report of the apps, if it is one */
+	char const * const channel_prefix = "channel/";
+	size_t const prefix_len = strlen(channel_prefix);
+	_install.shell_rom(manager.attribute_value("shell_rom", Install::Name()),
+	                   strcmp(apps_report.string(), channel_prefix, prefix_len) == 0
+	                   ? Install::Name(apps_report.string() + prefix_len)
+	                   : Install::Name());
 
 	Storage::Name const server =
 		manager.attribute_value("block_server", Storage::Name("part_block"));

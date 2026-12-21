@@ -17,7 +17,7 @@ option
     + pin_control | + child gs201_pio
     + irq         | + child gs201_pio
     + rom dtb     | + parent | label: pixel_modem-google_pixel7.dtb
-    + rom config  | + child report | label: uplinks/modem_config
+    + rom config  | + child system_reports | label: uplinks/modem_config
     + uplink      | + child network
     + rom         | + parent
 

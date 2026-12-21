@@ -1,4 +1,4 @@
-config | block_server: extent_block | model: Pixel 7
+config | block_server: extent_block | model: Pixel 7 | shell_rom: shell_reports
 + partition store | format: yes
 + import | device: panther | timeout_s: 600
   . the GPU reads its firmware (in the bundle) only at its start: started

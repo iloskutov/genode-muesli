@@ -108,7 +108,7 @@ option
     + fs report                                      | + child report
     + fs target                                      | + child default_fs_rw
     + report                                         | + child report
-    + rom | label_last: auth_answer                  | + child report
+    + rom | label_last: auth_answer                  | + child system_reports
     + rom | label_last: /bin/bash                    | + child shell_rom
     + rom | label_prefix: usb_adb -> shell -> /bin   | + child shell_rom
     + rom                                            | + parent

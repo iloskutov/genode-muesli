@@ -76,7 +76,7 @@ option
     + fs report                         | + child report
     + fs target                         | + child default_fs_rw
     + report                            | + child report
-    + rom auth_answer                   | + child report
+    + rom auth_answer                   | + child system_reports
     + rom | label_last: /bin/bash       | + child shell_rom
     + rom | label_prefix: shell -> /bin | + child shell_rom
     + rom                               | + parent

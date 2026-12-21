@@ -45,6 +45,25 @@ option
     + rom fs_rom             | + parent
     + rom fs_report          | + parent
 
++ child system_reports | binary: fs_rom | ram: 3M | caps: 200 | priority: driver
+  . the reports that the image's components read (options), from /report
+  . by an fs_rom of their own: a ROM server of the report subsystem stuck
+  . by a pkg leaves the drivers alone
+  + provides | + rom
+  + connect
+    + fs  | + child report
+    + rom | + parent
+
++ child shell_reports | binary: fs_rom | ram: 3M | caps: 200 | priority: driver
+  . the channels the UI shell reads ('shell_rom' of /model/manager:
+  . Chacheli routes the ROMs of the pkg that reports the channel of the
+  . apps to it): the shell can still stop the app or service that stuck
+  . the others
+  + provides | + rom
+  + connect
+    + fs  | + child report
+    + rom | + parent
+
 + child log_store | binary: log_store | ram: 4M | caps: 150
   . the system log in files of the store, one directory per boot,
   . /log/<boot>/log.txt, the last 10 boots: from log_ring of the report
@@ -69,7 +88,7 @@ option
     + uplink
   + connect
     + rom nic_router | + parent      | . no anchor in graph
-    + rom config     | + child report | label: uplinks/router_config
+    + rom config     | + child system_reports | label: uplinks/router_config
     + report         | + child report
 
 + child ram_fs | binary: vfs | ram: 256M | caps: 300 | priority: media

@@ -15,7 +15,7 @@ option
     + vfs | + fs
   + connect
     + trace           | + parent | label: global
-    + rom cpufreq     | + child report | label: platform/cpufreq
+    + rom cpufreq     | + child system_reports | label: platform/cpufreq
     + fs              | + child store.fs
     + rom vfs.lib.so  | + parent | label: vfs.lib.so
     + rom sched_trace | + parent | label: sched_trace
