@@ -1,6 +1,6 @@
 option
 
-+ child shell_fs | binary: vfs | ram: 32M | caps: 200
++ child tcp_shell_fs | binary: vfs | ram: 32M | caps: 200
   + provides | + fs
   + config
     + vfs
@@ -20,11 +20,11 @@ option
   + connect
     + rom | + parent
 
-+ child shell_rom | binary: cached_fs_rom | ram: 16M | caps: 100
++ child tcp_shell_rom | binary: cached_fs_rom | ram: 16M | caps: 100
   + provides | + rom
   + config
   + connect
-    + fs | + child shell_fs
+    + fs | + child tcp_shell_fs
     + rm | + parent
 
 + child tcp_adb | binary: tcp_adb | ram: 160M | caps: 3000
@@ -71,14 +71,14 @@ option
   |     + any-service         | + parent
   + connect
     + nic                               | + child network | label: adb
-    + fs shell                          | + child shell_fs
+    + fs shell                          | + child tcp_shell_fs
     + fs model                          | + child model   | identity: rw
     + fs report                         | + child report
     + fs target                         | + child default_fs_rw
     + report                            | + child report
     + rom auth_answer                   | + child system_reports
-    + rom | label_last: /bin/bash       | + child shell_rom
-    + rom | label_prefix: shell -> /bin | + child shell_rom
+    + rom | label_last: /bin/bash       | + child tcp_shell_rom
+    + rom | label_prefix: shell -> /bin | + child tcp_shell_rom
     + rom                               | + parent
     + rm                                | + parent
 -
