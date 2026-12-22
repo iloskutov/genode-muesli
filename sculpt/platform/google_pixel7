@@ -15,6 +15,8 @@ config | rtc: yes | allow_setting_rtc: yes | cpufreq: yes | power: yes
   + device ufs
 + policy | label_prefix: hsi2c13 | info: yes
   + device hsi2c13
++ policy | label_prefix: hsi2c15 | info: yes
+  + device hsi2c15
 + policy | label_prefix: adb -> exynos_usb_gadget | info: yes
   + device usb
   + device usb_phy

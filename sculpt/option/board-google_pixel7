@@ -95,6 +95,8 @@ option
   + config
     + select hsi2c13_scl    | bank: gpp25 | index: 0 | function: 2
     + select hsi2c13_sda    | bank: gpp25 | index: 1 | function: 2
+    + select hsi2c15_scl    | bank: gpp24 | index: 0 | function: 2
+    + select hsi2c15_sda    | bank: gpp24 | index: 1 | function: 2
     + out    panel_reset    | bank: gpa7  | index: 1 | default: yes
     + select spi0_clk       | bank: gpp20 | index: 0 | function: 3
     + select spi0_mosi      | bank: gpp20 | index: 1 | function: 3
@@ -182,7 +184,8 @@ option
 + child hsi2c13 | binary: gs201_i2c | ram: 2M | caps: 100 | priority: driver
   . the bus of the MAX77759: its Type-C controller (0x25) for the USB
   . gadget of the option adb_usb, its PMIC (0x66) for the boot mode of
-  . the reset, its fuel gauge (0x36), read only, for the battery
+  . the reset, its fuel gauge (0x36) for the battery, whose driver writes
+  . single registers (3 bytes) to load the battery's model
   + provides | + i2c
   + config | bus_speed_hz: 400000
     + allow  | bus_address: 0x25
@@ -190,7 +193,18 @@ option
     + allow  | bus_address: 0x36
     + policy | label_prefix: adb -> exynos_usb_gadget | bus_address: 0x25 | max_write: 2
     + policy | label_prefix: reset | bus_address: 0x66 | max_write: 8
-    + policy | label_prefix: battery | bus_address: 0x36 | max_write: 1
+    + policy | label_prefix: battery | bus_address: 0x36 | max_write: 3
+  + connect
+    + platform | + child platform
+    + rom      | + parent
+
++ child hsi2c15 | binary: gs201_i2c | ram: 2M | caps: 100 | priority: driver
+  . the bus of the EEPROM in the battery pack (0x50), read only: a write
+  . message holds the offset of a read and no data
+  + provides | + i2c
+  + config | bus_speed_hz: 100000
+    + allow  | bus_address: 0x50
+    + policy | label_prefix: battery | bus_address: 0x50 | max_write: 1
   + connect
     + platform | + child platform
     + rom      | + parent
@@ -205,9 +219,11 @@ option
 
 + child battery | binary: max77759_battery | ram: 1M | caps: 100 | priority: driver
   . the state of the battery from the fuel gauge, on the channel
-  . 'battery' (the shell's status bar, power_log)
-  + config | period_ms: 10000
+  . 'battery' (the shell's status bar, power_log); after an empty battery
+  . reset the gauge, the battery's model is loaded again
+  + config | period_ms: 10000 | load_model: yes
   + connect
+    + i2c eeprom | + child hsi2c15
     + i2c    | + child hsi2c13
     + report | + child report | label: channel -> battery
     + rom    | + parent
