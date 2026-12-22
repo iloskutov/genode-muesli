@@ -1,4 +1,4 @@
-config | rtc: yes | cpufreq: yes | power: yes
+config | rtc: yes | allow_setting_rtc: yes | cpufreq: yes | power: yes
 + dvfs | domain: mif   | min_khz: 421000
 + policy | label_prefix: gs201_pio | info: yes
   + device gpio_alive

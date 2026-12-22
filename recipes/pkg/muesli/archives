@@ -21,6 +21,7 @@ _/src/vfs_ram_log
 _/src/chroot
 _/src/log_core
 _/src/nic_router
+_/src/sntp_client
 _/src/fs_query
 _/src/sandbox
 _/src/depot_query

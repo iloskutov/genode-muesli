@@ -91,6 +91,14 @@ option
     + rom config     | + child system_reports | label: uplinks/router_config
     + report         | + child report
 
++ child sntp | binary: sntp_client | ram: 6M | caps: 100
+  . the time of an NTP server through the uplink, every hour, on the
+  . channel 'network_time' as the modem's NITZ (format of set_rtc)
+  + config | dst_addr: pool.ntp.org | period_min: 60
+  + connect
+    + nic    | + child network
+    + report | + child report | label: channel -> network_time
+
 + child ram_fs | binary: vfs | ram: 256M | caps: 300 | priority: media
   + provides | + fs
   + connect

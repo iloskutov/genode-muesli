@@ -1,7 +1,8 @@
 option
 
 + child platform | binary: gs201_platform | ram: 8M | caps: 200 | priority: driver | managing_system: yes
-  . also the wall clock: the PMIC's RTC (rtc: yes of sculpt/platform) and
+  . also the wall clock: the PMIC's RTC (rtc: yes of sculpt/platform), set
+  . from the channel 'network_time' (allow_setting_rtc: yes), and
   . the clocks of the CPU clusters as cpu_placer asks (cpufreq: yes);
   . the power of the rails from the PMICs' meters every 10 s (power: yes);
   . memory, bus and GPU too as cpu_placer asks, memory never below the
@@ -16,6 +17,7 @@ option
     + rom config          | + child model  | label: child/platform
     + rom devices         | + parent
     + rom cpufreq_request | + child board_report | label: cpu_placer/cpufreq_request
+    + rom set_rtc         | + child system_reports | label: channel/network_time
     + report              | + child report
     + rm                  | + parent
     + rom                 | + parent
@@ -355,12 +357,12 @@ option
 
 + child rtc | binary: system_rtc | ram: 1M | caps: 100 | priority: driver
   . the wall clock of the apps: the PMIC's RTC of the platform driver,
-  . which is read-only, interpolated with the timer; the report set_rtc of
-  . Chacheli sets the time (for a manual time and NITZ, not reported yet)
+  . interpolated with the timer; the channel 'network_time' (NITZ of the
+  . modem, NTP) sets it, and the platform driver the PMIC's RTC
   + provides | + rtc
   + config | allow_setting_rtc: yes
   + connect
     + rtc         | + child platform
-    + rom set_rtc | + child system_reports | label: chacheli/set_rtc
+    + rom set_rtc | + child system_reports | label: channel/network_time
     + rom         | + parent
 -
