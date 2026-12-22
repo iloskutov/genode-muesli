@@ -223,6 +223,20 @@ namespace Cpufreq {
 	}
 
 	/**
+	 * Periods the CPUs' work is averaged over
+	 *
+	 * Long enough that work once a second (a GNSS fix, about 100 ms of a
+	 * full CPU) does not raise memory: its down_hold_ms of 1 s would keep it
+	 * up all the time.
+	 */
+	enum { WORK_AVERAGE_MS = 500 };
+
+	inline unsigned work_periods(unsigned period_ms)
+	{
+		return period_ms < WORK_AVERAGE_MS ? WORK_AVERAGE_MS/period_ms : 1;
+	}
+
+	/**
 	 * Step of a domain that follows others (memory and bus follow the GPU
 	 * and the CPUs, the GPU's L2 the GPU): the same share of its range as
 	 * the most demanding source has of its own

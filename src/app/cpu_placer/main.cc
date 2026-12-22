@@ -1006,7 +1006,7 @@ bool Cpu_placer::Main::_govern_dvfs(uint64_t const now_ms)
 	/*
 	 * Demand of the CPUs: the work of the busiest cluster (its clock times
 	 * the load of its busiest CPU) of the largest maximum, averaged over
-	 * about 100 ms. The clock alone kept memory at its top: the little
+	 * WORK_AVERAGE_MS. The clock alone kept memory at its top: the little
 	 * cluster reaches its maximum for single busy periods and a boosted
 	 * cluster runs at its ceiling while its threads mostly wait.
 	 */
@@ -1021,7 +1021,7 @@ bool Cpu_placer::Main::_govern_dvfs(uint64_t const now_ms)
 			work = max(work, Cpufreq::work_permille(c.info.khz, c.load, largest_khz));
 
 	_cpu_work_permille = Cpufreq::smooth(_cpu_work_permille, work,
-	                                     max(1U, 100U/_period_ms));
+	                                     Cpufreq::work_periods(_period_ms));
 	unsigned const cpu_share = _cpu_work_permille;
 
 	bool changed = false;

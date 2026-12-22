@@ -106,8 +106,9 @@ Configuration
   and, with 'clusters: yes', at least the same share of its top step as
   the CPUs' work: the busiest cluster's clock times the load of its
   busiest CPU, of the largest cluster's maximum, averaged over about
-  100 ms (Linux raises memory only for CPUs that stall on memory; a
-  cluster at its top clock for one busy period is little work). A
+  500 ms (Linux raises memory only for CPUs that stall on memory; a
+  cluster at its top clock for one busy period is little work, nor
+  shall work once a second hold memory up). A
   follower goes up at once and down after 'down_hold_ms' (200). Followers come after their sources.
   'margin_percent' and 'down_hold_ms' of a 'load: gpu' domain default to
   the config's. A GPU whose client waits for each job, as the VMM's

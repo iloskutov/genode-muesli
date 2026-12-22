@@ -268,6 +268,7 @@ int main()
 		CHECK(work_permille(1000000, 500, 0) == 0);
 		CHECK(smooth(0, 1000, 5) == 200 && smooth(200, 0, 5) == 160);
 		CHECK(smooth(7, 1000, 1) == 1000);
+		CHECK(work_periods(20) == 25 && work_periods(1000) == 1);
 
 		/* as LOS's memlat table of the little cluster at 1803 MHz */
 		CHECK(work_khz(mif, work_permille(1803000, 1000, 2850000)) == 2028000);
@@ -285,7 +286,7 @@ int main()
 		Hold hold;
 		unsigned avg = 0;
 		auto period = [&] (unsigned w, unsigned long long ms) {
-			avg = smooth(avg, w, 5);
+			avg = smooth(avg, w, work_periods(20));
 			Decision const d = decide(hold, m, 0, { work_khz(mif, avg), 0 },
 			                          hold1s, ms);
 			if (d.request) m.khz = d.khz;
@@ -299,8 +300,23 @@ int main()
 			                    : work_permille(300000, 150, 2850000), p*20ULL);
 		CHECK(m.khz <= 1014000);
 
-		/* the big cluster busy at its top: memory at its top within 100 ms */
-		for (unsigned p = 300; p < 305; p++)
+		/*
+		 * GNSS on the Pixel 7 (trace of 2026-12-22): once a second 100 ms
+		 * full on the little cluster at its top, else 10 % busy. The hold
+		 * must not turn that into a constant 2028 MHz.
+		 */
+		for (unsigned p = 300; p < 600; p++) {
+			period(work_permille(1803000, p % 50 < 5 ? 1000 : 100, 2850000), p*20ULL);
+			CHECK(m.khz <= 1014000);
+		}
+
+		/* work that lasts gets its clock: the little cluster within 500 ms */
+		for (unsigned p = 600; p < 625; p++)
+			period(work_permille(1803000, 1000, 2850000), p*20ULL);
+		CHECK(m.khz == 2028000);
+
+		/* the big cluster busy at its top: the top within 500 ms */
+		for (unsigned p = 625; p < 650; p++)
 			period(work_permille(2850000, 1000, 2850000), p*20ULL);
 		CHECK(m.khz == 3172000);
 	}
