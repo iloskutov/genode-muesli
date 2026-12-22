@@ -41,6 +41,10 @@
 #                twice: F12 lights the panel, 1 2 3 4 OK
 #                leaves it locked, 5 6 7 8 OK unlocks; then the PIN 1234
 #                again, locked again (F12)
+#   wifi_scan    a driver config 'managed: yes' written to /model/child/wifi
+#                gets no periodic scan ('scan_interval: 0') and no bgscan,
+#                the rest stays; a config without 'managed: yes' stays as
+#                it is
 #
 # With the pubkey of the test depot (tool/mueslios_depot, served on the
 # PC's port 8580, http://10.0.2.2:8580 for nic1), on ram_fs:
@@ -95,6 +99,8 @@
 #                  it logs 'settings: data_on', data is on (screenshots
 #                  mueslios_settings_*.png next to the QMP socket); then
 #                  data off
+#   settings_scan  a tap on Wi-Fi: the driver's config says to scan every
+#                  10 s, also while connected; back: it says not to
 #   settings_screen  in Settings, a tap on Display and on "1 minute": it
 #                  logs 'settings: screen_timeout 60', lf screen says
 #                  60 s; lf screen timeout never
@@ -250,6 +256,17 @@ lock_state()
 	return 1
 }
 
+# wait up to <secs> s until <file> of the device has a line matching <re>
+has_line()
+{
+	local i
+	for ((i = 0; i < $3; i++)); do
+		dev shell cat "$1" 2>/dev/null | grep -qE "$2" && return 0
+		sleep 1
+	done
+	return 1
+}
+
 # colour of the panel at the PIN pad's key 2, and the GUI server's background
 pad_pixel() { "$qmp_tool" "$qmp" pixel 267 443; }
 background=000000
@@ -333,6 +350,27 @@ if [ -n "$qmp" ]; then
 	fi
 fi
 
+# a config of the WiFi driver as 'lf wifi connect' writes it
+wifi=/model/child/wifi
+write_wifi()
+{
+	dev shell "printf 'wifi | managed: yes | scan_interval: 10 | verbose: no\n+ network | ssid: Test\n-\n' > $wifi" >/dev/null 2>&1
+}
+
+write_wifi
+adapted=no; user=no
+has_line $wifi "scan_interval: 0 [|] verbose: no .*bgscan: *$" 10 &&
+	has_line $wifi "^[+] network [|] ssid: Test" 1 && adapted=yes
+shown=$(dev shell cat $wifi 2>&1)
+dev shell "printf 'wifi | scan_interval: 20\n-\n' > $wifi; sleep 3" >/dev/null 2>&1
+has_line $wifi "^wifi [|] scan_interval: 20$" 1 && user=yes
+if [ $adapted = yes ] && [ $user = yes ]; then
+	pass wifi_scan
+else
+	fail wifi_scan "managed: $adapted, '$shown', not managed: $user, '$(dev shell cat $wifi 2>&1)'"
+fi
+dev shell rm $wifi >/dev/null 2>&1
+
 [ -n "$pubkey" ] || exit $failures
 
 out=$(dev push "$pubkey" /data/mueslitest.pubkey 2>&1 &&
@@ -396,17 +434,6 @@ running()
 	local i
 	for ((i = 0; i < $2; i++)); do
 		dev shell lf components 2>/dev/null | grep -qE "^$1 +running" && return 0
-		sleep 1
-	done
-	return 1
-}
-
-# wait up to <secs> s until <file> of the device has a line matching <re>
-has_line()
-{
-	local i
-	for ((i = 0; i < $3; i++)); do
-		dev shell cat "$1" 2>/dev/null | grep -qE "$2" && return 0
 		sleep 1
 	done
 	return 1
@@ -584,10 +611,26 @@ if [ -n "$qmp" ]; then
 		fail settings_ui "tapped: $tapped, '$(dev shell cat /report/channel/network_state 2>&1)'"
 	fi
 
-	# Display (the row below Network & internet), then "1 minute"
+	# the Wi-Fi page: the driver scans while it is shown, and no longer
+	write_wifi
+	on=no; off=no
+	has_line $wifi "scan_interval: 0 " 10
+	"$qmp_tool" "$qmp" tap 150 204       # Wi-Fi, the first row
+	has_line $wifi "scan_interval: 10 .*force_periodic_scan: (yes|true)" 10 && on=yes
+	settings_shot wifi
+	"$qmp_tool" "$qmp" tap 34 115       # back
+	has_line $wifi "scan_interval: 0 .*force_periodic_scan: (no|false)" 10 && off=yes
+	if [ $on = yes ] && [ $off = yes ]; then
+		pass settings_scan
+	else
+		fail settings_scan "page shown: $on, left: $off, '$(dev shell cat $wifi 2>&1)'"
+	fi
+	dev shell rm $wifi >/dev/null 2>&1
+
+	# Display (the row below Location), then "1 minute"
 	"$qmp_tool" "$qmp" tap 34 115       # back to the home page
 	sleep 2
-	"$qmp_tool" "$qmp" tap 270 290       # Display
+	"$qmp_tool" "$qmp" tap 270 376       # Display
 	sleep 2
 	settings_shot display
 	"$qmp_tool" "$qmp" tap 270 362       # "1 minute", the third row

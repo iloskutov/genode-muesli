@@ -17,9 +17,11 @@
  * authentication failure. 'forget' removes a saved network. Both files
  * survive a reboot by 'lf configs save'.
  *
- * 'scan' prints the driver's report /report/wifi/accesspoints (ssid,
- * protection, quality, 'saved'), best quality first; the driver scans by
- * itself ('scan_interval'). 'status' (also without a subcommand) prints
+ * 'scan' lets the driver scan ('wifi_scan_on', it does not by itself), waits
+ * up to SCAN_TIMEOUT_S for its report /report/wifi/accesspoints to change,
+ * ends the scans and prints the report (ssid, protection, quality, 'saved'),
+ * best quality first. 'connect' to a new network needs it in this list.
+ * 'status' (also without a subcommand) prints
  * whether the driver is on, its state report and the IPv4 address of the
  * router's domain 'wifi' (/report/network/state, the driver's uplink
  * session is in that domain).
@@ -52,6 +54,7 @@ namespace Loeffeli::Wifi {
 
 	static constexpr unsigned CONNECT_TIMEOUT_S = 30;
 	static constexpr unsigned REQUEST_TIMEOUT_S = 10;
+	static constexpr unsigned SCAN_TIMEOUT_S    = 10;
 
 	using Ssid  = Genode::String<128>;
 	using Value = Genode::String<32>;
@@ -180,8 +183,27 @@ inline int Loeffeli::Wifi::scan()
 	if (!on())
 		return failed("wifi is off (lf wifi on)");
 
+	Buffer before { };
+	bool const had_list = read_file(aps_path, before);
+
+	Text message { };
+	if (lf_request("wifi_scan_on", { }, REQUEST_TIMEOUT_S, message) != OK)
+		return failed(message.string());
+
 	Buffer buffer { };
-	if (!read_file(aps_path, buffer))
+	bool   has_list = false;
+	for (unsigned ms = 0; ms < SCAN_TIMEOUT_S*1000; ms += 500) {
+		usleep(500*1000);
+		has_list = read_file(aps_path, buffer);
+		if (has_list && (!had_list || buffer.size() != before.size()
+		              || memcmp(buffer.start(), before.start(), buffer.size()) != 0))
+			break;
+	}
+
+	if (lf_request("wifi_scan_off", { }, REQUEST_TIMEOUT_S, message) != OK)
+		return failed(message.string());
+
+	if (!has_list)
 		return failed("no scan yet: ", aps_path);
 
 	Node const aps { buffer.span() };

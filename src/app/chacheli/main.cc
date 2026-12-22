@@ -64,8 +64,8 @@
  * board's reset driver acts on. It is answered 'done' just before.
  *
  * Settings: the requests 'wifi_on', 'wifi_off', 'wifi_connect',
- * 'wifi_disconnect', 'wifi_forget' ('wifi.h') and 'data_on', 'data_off'
- * ('mobile_data.h') come from lf and, through channels of their own, from
+ * 'wifi_disconnect', 'wifi_forget', 'wifi_scan_on', 'wifi_scan_off'
+ * ('wifi.h') and 'data_on', 'data_off' ('mobile_data.h') come from lf and, through channels of their own, from
  * the Settings app ('settings.h').
  *
  * The binary includes sculpt_manager sources (Genode Labs, AGPL-3) and is

@@ -46,6 +46,18 @@
  * reboot only by 'lf configs save'. The passphrases are plain text in the
  * model, as in Sculpt.
  *
+ *   wifi_scan_on     the driver scans at once and then every 10 s, also
+ *                    while connected, for the list of access points: sent
+ *                    by the Settings app while its Wi-Fi page is shown, by
+ *                    'lf wifi scan' until it has a list
+ *   wifi_scan_off    no scans any more, as after the screen went off
+ *                    ("display" of /report/lock/display)
+ *
+ * Without 'wifi_scan_on' nothing scans while connected ('scan_interval: 0',
+ * no 'bgscan', roaming is up to the chip). While not connected, the
+ * supplicant lets the chip look for the chosen network at growing intervals.
+ * A scan takes 4 s: every 10 s kept the radio busy half of the time.
+ *
  * 'gen_status' generates what the Settings app shows: the driver, the
  * connection, the IPv4 address of the router's domain 'wifi'
  * (/report/network/state, the driver's uplink session is in that domain),
@@ -92,6 +104,7 @@ class Chacheli::Wifi : Noncopyable
 		static constexpr char const *aps_path      = "/report/wifi/accesspoints";
 		static constexpr char const *state_path    = "/report/wifi/state";
 		static constexpr char const *network_path  = "/report/network/state";
+		static constexpr char const *display_path  = "/report/lock/display";
 
 		enum class Driver { MISSING, ON, OFF };
 
@@ -110,6 +123,12 @@ class Chacheli::Wifi : Noncopyable
 		unsigned _num_saved = 0;
 
 		char _buf[16*1024] { };
+
+		static constexpr unsigned SCAN_S = 10;
+
+		bool _scanning = false;   /* 'wifi_scan_on' */
+
+		unsigned _scan_interval() const { return _scanning ? SCAN_S : 0U; }
 
 		/**
 		 * Call 'fn(Node const &)' with the content of 'path', an empty
@@ -257,7 +276,9 @@ class Chacheli::Wifi : Noncopyable
 				g.attribute("managed", "yes");
 				if (rfkill)
 					g.attribute("rfkill", true);
-				g.attribute("scan_interval", 10U);
+				g.attribute("scan_interval", _scan_interval());
+				g.attribute("force_periodic_scan", _scanning);
+				g.attribute("bgscan", "");
 				g.attribute("update_quality_interval", 30U);
 				g.attribute("verbose", false);
 				g.attribute("log_level", "error");
@@ -286,11 +307,46 @@ class Chacheli::Wifi : Noncopyable
 
 		void _handle(Node const &) { _observer.wifi_changed(); }
 
+		/* adapt the scans of the driver's config, not of a file of the user */
+		void _adapt_scans()
+		{
+			bool adapt = false;
+			_with_file(config_path, [&] (Node const &wifi) {
+				if (wifi.has_type("wifi") && wifi.attribute_value("managed", false))
+					adapt = wifi.attribute_value("scan_interval", ~0U) != _scan_interval()
+					     || wifi.attribute_value("force_periodic_scan", false) != _scanning
+					     || wifi.attribute_value("bgscan", Value("default")) != ""; });
+
+			if (adapt)
+				_vfs.edit(config_path, [&] (Hid_edit &edit) {
+					edit.adjust("wifi | : scan_interval", 0U,
+						[&] (unsigned) { return _scan_interval(); });
+					edit.adjust("wifi | : force_periodic_scan", false,
+						[&] (bool) { return _scanning; });
+					edit.adjust("wifi | : bgscan", Value(),
+						[&] (Value const &) { return Value(""); }); });
+		}
+
+		void _handle_display(Node const &config)
+		{
+			if (config.attribute_value("display", Value("on")) != "off")
+				return;
+			_scanning = false;
+			_adapt_scans();
+		}
+
+		void _handle_config(Node const &)
+		{
+			_adapt_scans();
+			_observer.wifi_changed();
+		}
+
 		Sculpt::Vfs::Handler<Wifi> _option_handler   { _vfs, option_path,   *this, &Wifi::_handle };
-		Sculpt::Vfs::Handler<Wifi> _config_handler   { _vfs, config_path,   *this, &Wifi::_handle };
+		Sculpt::Vfs::Handler<Wifi> _config_handler   { _vfs, config_path,   *this, &Wifi::_handle_config };
 		Sculpt::Vfs::Handler<Wifi> _state_handler    { _vfs, state_path,    *this, &Wifi::_handle };
 		Sculpt::Vfs::Handler<Wifi> _aps_handler      { _vfs, aps_path,      *this, &Wifi::_handle };
 		Sculpt::Vfs::Handler<Wifi> _network_handler  { _vfs, network_path,  *this, &Wifi::_handle };
+		Sculpt::Vfs::Handler<Wifi> _display_handler  { _vfs, display_path,  *this, &Wifi::_handle_display };
 
 		static Answer _failed(auto &&... args) { return { State::FAILED, { args... } }; }
 		static Answer _done  (auto &&... args) { return { State::DONE,   { args... } }; }
@@ -299,6 +355,7 @@ class Chacheli::Wifi : Noncopyable
 		Answer _connect(Ssid const &, Secret const &);
 		Answer _disconnect();
 		Answer _forget(Ssid const &);
+		Answer _scan(bool on);
 
 	public:
 
@@ -334,6 +391,8 @@ class Chacheli::Wifi : Noncopyable
 			else if (a == "wifi_connect")    answer = _connect(request.ssid, request.passphrase);
 			else if (a == "wifi_disconnect") answer = _disconnect();
 			else if (a == "wifi_forget")     answer = _forget(request.ssid);
+			else if (a == "wifi_scan_on")    answer = _scan(true);
+			else if (a == "wifi_scan_off")   answer = _scan(false);
 			else return false;
 
 			return true;
@@ -397,8 +456,13 @@ Chacheli::Wifi::_connect(Ssid const &ssid, Secret const &passphrase)
 	if (!_hid_value(ssid.string()))
 		return _failed("the ssid has '|' or a control character");
 
-	/* the access point of the scan with this ssid */
+	_read_saved();
+	int const saved = _saved_index(ssid);
+
+	/* the access point of the scan with this ssid, a saved one needs none */
 	Value prot { };
+	if (saved >= 0)
+		prot = _saved[saved].protection;
 	_with_file(aps_path, [&] (Node const &aps) {
 		aps.for_each_sub_node("accesspoint", [&] (Node const &ap) {
 			if (ap.attribute_value("ssid", Ssid()) == ssid)
@@ -408,9 +472,6 @@ Chacheli::Wifi::_connect(Ssid const &ssid, Secret const &passphrase)
 		return _failed("no such access point in the scan: ", ssid);
 
 	bool const protect = (prot != "NONE");
-
-	_read_saved();
-	int const saved = _saved_index(ssid);
 
 	Secret secret = passphrase;
 	if (protect && !secret.valid() && saved >= 0)
@@ -477,6 +538,14 @@ inline Chacheli::Wifi::Answer Chacheli::Wifi::_forget(Ssid const &ssid)
 		return _failed("cannot write ", networks_path);
 
 	return _done("forgot ", ssid);
+}
+
+
+inline Chacheli::Wifi::Answer Chacheli::Wifi::_scan(bool on)
+{
+	_scanning = on;
+	_adapt_scans();
+	return _done("scanning ", on ? "on" : "off");
 }
 
 
