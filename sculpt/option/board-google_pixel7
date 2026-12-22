@@ -204,11 +204,12 @@ option
     + rom        | + parent
 
 + child battery | binary: max77759_battery | ram: 1M | caps: 100 | priority: driver
-  . the state of the battery from the fuel gauge, report 'battery'
+  . the state of the battery from the fuel gauge, on the channel
+  . 'battery' (the shell's status bar, power_log)
   + config | period_ms: 10000
   + connect
     + i2c    | + child hsi2c13
-    + report | + child report
+    + report | + child report | label: channel -> battery
     + rom    | + parent
 
 + child power_log | binary: power_log | ram: 4M | caps: 150
@@ -221,7 +222,7 @@ option
     + vfs | + fs
   + connect
     + rom power   | + child system_reports | label: platform/power
-    + rom battery | + child system_reports | label: battery/battery
+    + rom battery | + child system_reports | label: channel/battery
     + fs          | + child store.fs
     + rom         | + parent
 
