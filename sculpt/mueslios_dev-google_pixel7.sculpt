@@ -9,3 +9,7 @@
 deploy: muesli_dev
 option: screen_dev
 build:  app/screen_dev lib/zlib
+
+# adb over WiFi (lf adb tcp on), with the keys of adb over USB
+option: adb_tcp
+build:  app/tcp_adb
