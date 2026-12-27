@@ -1,8 +1,9 @@
 #
 # The launcher of goa-packages (vm_launcher) runs the bare-metal guest
-# 'smoke' as its description says: a VM directory (a vfs server) with the
-# guest's image and the description 'vm' (kernel, console). Passes if the
-# guest passes and switches itself off.
+# 'port_echo' as its description says: a VM directory (a vfs server) with
+# the guest's image and the description 'vm' (kernel, port, console). The
+# port leads through the launcher to the server 'test-terminal_echo'. Passes
+# if the guest passes and switches itself off.
 #
 #   goa export -C ../goa-packages/vm_launcher
 #   cd build/arm_v8a && make run/vm_launcher KERNEL=hw BOARD=virt_qemu_arm_v8a
@@ -12,10 +13,10 @@ assert {[have_spec arm_v8a]}
 
 source [genode_dir]/repos/muesli/run/vmm_guest.inc
 
-set test smoke
+set test port_echo
 
 build [concat {core init lib/ld timer lib/sandbox server/vfs server/fs_rom
-               server/vfs_block server/log_terminal} [vmm_libs]]
+               server/vfs_block server/log_terminal test/terminal_echo} [vmm_libs]]
 
 create_boot_directory
 vmm_guest_import
@@ -40,9 +41,15 @@ config
       + inline vm
         : vm | ram: 64M | cpus: 1
         : + kernel | file: vm_guest_} $test {
+        : + port echo
         : + console hvc0
         : -
     + default-policy | root: / | writeable: no
+  + route | + any-service | + parent
+
++ start echo | ram: 2M
+  + binary test-terminal_echo
+  + provides | + service Terminal
   + route | + any-service | + parent
 
 + start vm_launcher | caps: 6000 | ram: 400M
@@ -50,6 +57,7 @@ config
     + vfs | + dir vm | + fs | label: vm -> /
   + route
     + service File_system | + child vm_fs
+    + service Terminal    | label_last: echo | + child echo
     + service Timer       | + child timer
     + any-service         | + parent
 -}]
