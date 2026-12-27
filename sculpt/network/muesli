@@ -26,6 +26,7 @@ config | verbose_domain_state: yes
   + tcp-forward | port: 23   | domain: telnet | to: 10.0.23.2
   + tcp-forward | port: 9999 | domain: gdb    | to: 10.0.99.2
   + tcp-forward | port: 5900 | domain: vnc    | to: 10.0.59.2
+  + tcp-forward | port: 5555 | domain: adb    | to: 10.0.55.2
 
 + domain mobile
   + nat | domain: default | tcp-ports: 1000 | udp-ports: 1000 | icmp-ids: 1000
