@@ -32,6 +32,8 @@
  *   android_chardev        'pixel_modem', the modem's link (option modem)
  *   android_binder         'sensor_stack', Android's ISensorManager of the
  *                          pkg of that name (for gpsd of location)
+ *   terminal:sensors       'sensor_stack', the phone's sensors as a stream
+ *                          (for the guest of a VMM)
  *   rtc                    'rtc', the RTC driver (on the Pixel the
  *                          platform driver provides an Rtc as well)
  *   gpu                    'panthor_gpu', the GPU driver (option board of
@@ -145,6 +147,8 @@ namespace Loeffeli::Autoroute {
 		                                           return server_is("pixel_aoc");
 		if (type == "android_chardev")             return server_is("pixel_modem");
 		if (type == "android_binder")              return server_is("sensor_stack");
+		if (type == "terminal" && label == "sensors")
+		                                           return server_is("sensor_stack");
 		if (type == "rtc")                         return server_is("rtc");
 
 		if (type == "gpu")                         return server_is("panthor_gpu");
