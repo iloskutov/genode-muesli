@@ -1,0 +1,169 @@
+#
+# The Linux guest of the Waydroid VM (Yocto layer meta-waydroid-vm) in the
+# launcher of goa-packages, with two named ports of virtio consoles: 'echo'
+# leads to 'test-terminal_echo', 'gnss.nmea' gets the positions of the ROM
+# 'location'. A shell script as the guest's init opens both, passes if
+# Linux finds them by name, gets 20000 bytes back over 'echo', a new session
+# after a close, and the NMEA sentences of a position.
+#
+#   goa export -C ../goa-packages/vm_launcher   (and vmm)
+#   cd build/arm_v8a && make run/vm_launcher_ports KERNEL=hw BOARD=virt_qemu_arm_v8a
+#
+# WAYDROID_DEPLOY as for run/vm_launcher_linux.
+#
+
+assert {[have_spec arm_v8a]}
+
+source [genode_dir]/repos/muesli/run/vmm_guest.inc
+
+proc env_or { name default } {
+	return [expr {[info exists ::env($name)] ? $::env($name) : $default}] }
+
+set deploy [env_or WAYDROID_DEPLOY [genode_dir]/../waydroid_linux/build/tmp/deploy/images/waydroid-vm-arm64]
+
+foreach file { Image waydroid-vm-image-waydroid-vm-arm64.rootfs.ext4 } {
+	if {![file exists $deploy/$file]} {
+		puts stderr "Error: no $deploy/$file (WAYDROID_DEPLOY)"
+		exit 1 } }
+
+build [concat {core init lib/ld timer lib/sandbox server/vfs server/fs_rom
+               server/vfs_block server/log_terminal server/dynamic_rom
+               server/report_rom test/terminal_echo} [vmm_libs]]
+
+create_boot_directory
+vmm_guest_import
+import_from_depot iloskutov_pixel7/src/vm_launcher/[goa_version vm_launcher]
+
+install_config {
+config
++ parent-provides
+  + service ROM
+  + service IRQ
+  + service IO_MEM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+  + service VM
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start vm_fs | ram: 8M
+  + binary vfs
+  + provides | + service File_system
+  + config
+    + vfs
+      + rom Image
+      + rom rootfs.ext4
+      + rom script
+      + inline vm
+        : vm | ram: 384M | cpus: 1
+        : + kernel  | file: Image
+        : + cmdline | value: root=/dev/vda ro console=hvc0 quiet init=/bin/sh -- /dev/vdb
+        : + disk vda | file: rootfs.ext4
+        : + disk vdb | file: script
+        : + port echo
+        : + gnss gnss0
+        : + console hvc0
+        : -
+    + default-policy | root: / | writeable: no
+  + route | + any-service | + parent
+
++ start echo | ram: 2M
+  + binary test-terminal_echo
+  + provides | + service Terminal
+  + route | + any-service | + parent
+
++ start location | ram: 2M
+  + binary dynamic_rom
+  + provides | + service ROM
+  + config
+    + rom location
+      + inline
+        + location | utc: 2026-12-27 10:00:00 | latitude: 47.3769000 | longitude: 8.5417000
+        |            altitude_m: 408.0 | accuracy_m: 5 | source: gnss
+      + sleep | milliseconds: 1000
+      + inline
+        + location | utc: 2026-12-27 10:00:01 | latitude: 47.3769000 | longitude: 8.5417000
+        |            altitude_m: 408.0 | accuracy_m: 5 | source: gnss
+      + sleep | milliseconds: 1000
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+
++ start report_rom | ram: 2M
+  + provides
+    + service Report
+    + service ROM
+  + config | verbose: yes
+  + route | + any-service | + parent
+
++ start vm_launcher | caps: 6000 | ram: 900M
+  + config | description: /vm/vm
+    + vfs | + dir vm | + fs | label: vm -> /
+  + route
+    + service File_system | + child vm_fs
+    + service Terminal    | label_last: echo | + child echo
+    + service ROM         | label_last: location | + child location
+    + service Report      | + child report_rom
+    + service Timer       | + child timer
+    + any-service         | + parent
+-}
+
+# the guest's init: a disk is read in blocks of 512 bytes, so the script is padded
+set script {
+mount -t sysfs s /sys
+port() { for p in /sys/class/virtio-ports/*; do
+	[ "$(cat $p/name)" = $1 ] && echo /dev/${p##*/}; done; }
+echo=$(port echo); gnss=$(port gnss.nmea)
+echo "ports: $echo $gnss"
+
+exec 3<>$echo
+read -r line <&3; echo "greeting: $line"
+i=0; while [ $i -lt 200 ]; do
+	printf '%099d\n' $i; i=$((i+1)); done >&3
+i=0; while [ $i -lt 200 ] && read -r line <&3; do
+	[ "$line" = "$(printf '%099d' $i)" ] || break; i=$((i+1)); done
+echo "lines back: $i"
+exec 3>&-
+exec 3<>$echo
+read -r line <&3; echo "greeting: $line"
+
+exec 4<$gnss
+read -r line <&4; echo "nmea: $line"
+read -r line <&4; echo "nmea: $line"
+echo "guest script done"
+sleep 1000
+}
+set fd [open bin/script w]
+fconfigure $fd -translation binary
+puts -nonewline $fd $script
+puts -nonewline $fd [string repeat "\n" [expr {8192 - [string length $script]}]]
+close $fd
+
+exec cp -fL --remove-destination $deploy/Image bin/Image
+exec cp -fL --remove-destination $deploy/waydroid-vm-image-waydroid-vm-arm64.rootfs.ext4 bin/rootfs.ext4
+build_boot_image [list {*}[build_artifacts] Image rootfs.ext4 script]
+exec rm -f bin/Image bin/rootfs.ext4 bin/script
+
+# the guest's programs are built for armv8.2
+append qemu_args " -nographic -cpu cortex-a76"
+
+run_genode_until {guest script done|Kernel panic} 100
+
+foreach expected {
+	{ports: /dev/vport\S+ /dev/vport}
+	{greeting: session 1}
+	{lines back: 200}
+	{session 1 closed}
+	{greeting: session 2}
+	{nmea: \$GPGGA,10000\d\.00,4722\.61400,N,00832\.50200,E,1,08,1\.0,408\.0,M,}
+	{nmea: \$GPRMC,10000\d\.00,A,}
+} {
+	if {![regexp $expected $output]} {
+		puts stderr "Error: missing in the output: $expected"
+		exit 1 } }
