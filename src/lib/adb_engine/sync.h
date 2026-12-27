@@ -72,10 +72,15 @@ class Adb::Sync : Genode::Noncopyable
 
 		bool _quit = false;
 
+		/* without leading and repeated slashes, which the VFS does not find */
 		static Path _rel(char const *path)
 		{
+			char     rel[Path::size()];
+			unsigned n = 0;
 			while (*path == '/') path++;
-			return Path(path);
+			for (; *path && n < sizeof(rel) - 1; path++)
+				if (path[0] != '/' || path[1] != '/') rel[n++] = *path;
+			return Path(Genode::Cstring(rel, n));
 		}
 
 		unsigned _space() const { return OUT_SIZE - _out_len; }
@@ -237,7 +242,8 @@ class Adb::Sync : Genode::Noncopyable
 			 * only logged: the size of the file tells.
 			 */
 			if (ok) {
-				Genode::uint64_t const size = _root.file_size(_send_path);
+				Genode::uint64_t const size = _root.file_exists(_send_path)
+				                            ? _root.file_size(_send_path) : 0;
 				if (size != _send_bytes) {
 					Genode::error("push ", _send_path, ": ", size, " of ",
 					              _send_bytes, " bytes written, storage full?");
@@ -246,7 +252,7 @@ class Adb::Sync : Genode::Noncopyable
 				}
 			}
 			if (ok) {
-				Genode::log("push ", _send_path, " (", _root.file_size(_send_path), " bytes)");
+				Genode::log("push ", _send_path, " (", _send_bytes, " bytes)");
 				if (_room(8))
 					_append(okay(_out + _out_len));
 			}
