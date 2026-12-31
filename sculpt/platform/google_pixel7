@@ -38,6 +38,8 @@ config | rtc: yes | allow_setting_rtc: yes | cpufreq: yes | power: yes
   + device dsim0
 + policy | label_prefix: ft3658_touch | info: yes
   + device spi0
++ policy | label_prefix: exynos_mfc | info: yes | dma_import: yes
+  + device mfc
 + policy | label_prefix: panthor_gpu | info: yes | dma_import: yes
   + device gpu
 -

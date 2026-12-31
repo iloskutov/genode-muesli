@@ -67,6 +67,9 @@ build: driver/aoc/pixel
 # amplifiers, a client of pixel_aoc, its mixer and the audio policy
 build: driver/audio/pixel server/record_play_mixer app/audio_control
 
+# the video decoder (option vdec), for the guest of the pkg vmm
+build: driver/vdec/exynos_mfc
+
 # the modem's link (option modem), for the phone's daemons of the pkg
 # modem_stack
 build: driver/modem/pixel

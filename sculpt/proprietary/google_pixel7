@@ -31,6 +31,9 @@ file /vendor/etc/mixer_paths.xml
 # from the Genode port (the phone's own is the one of its kbase driver)
 port firmware/mali_csffw.bin mali_firmware mali_csffw.bin
 
+# video decoder (MFC), for exynos_mfc (option vdec)
+file /vendor/firmware/mfc_fw.bin
+
 # voice tuning of a call, made from the vendor's parameter file as the
 # audio HAL does
 voice_tuning vendor/etc/voice_tuning /vendor/etc/aoc/HANDSET.dat

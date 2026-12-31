@@ -8,6 +8,7 @@ deploy
 + option wifi
 + option aoc
 + option audio
++ option vdec
 + option gnss
 + option modem
 + option screen_dev | required: yes

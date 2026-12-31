@@ -41,6 +41,7 @@
  *                          Mesa pkg 'mesa26_gpu-panfrost'; the app's driver
  *                          ROM follows its gpu (chacheli/install.h), on the
  *                          CPU with '--route gpu=mesa26_gpu-softpipe'
+ *   vdec                   'exynos_mfc', the video decoder (option vdec)
  *   vm                     'parent', the virtualization of core (for a
  *                          VMM)
  *   nic                    'network', the NIC router of the base image
@@ -52,7 +53,8 @@
  * 'rtc' are those of the base image (options muesli, muesli_gui, managed,
  * board), 'modem_fw' and 'pixel_modem' those of the option modem,
  * 'gnss_fs' and 'bcm47765_gnss' those of the option gnss, 'pixel_aoc'
- * that of the option aoc, 'sensor_stack' a pkg.
+ * that of the option aoc, 'exynos_mfc' that of the option vdec,
+ * 'sensor_stack' a pkg.
  *
  * A route of the types below gives a pkg access to input, the screen's
  * content, or hardware: chosen by a rule, it is a permission that the
@@ -152,6 +154,7 @@ namespace Loeffeli::Autoroute {
 		if (type == "rtc")                         return server_is("rtc");
 
 		if (type == "gpu")                         return server_is("panthor_gpu");
+		if (type == "vdec")                        return server_is("exynos_mfc");
 		if (type == "vm")                          return server_is("parent");
 		if (type == "nic")                         return server_is("network");
 

@@ -1,0 +1,25 @@
+option
+
++ child vdec_firmware | binary: fs_rom | ram: 2M | caps: 100 | priority: driver
+  . the firmware of exynos_mfc from the store: mfc_fw.bin of the vendor, in
+  . the proprietary bundle (lf proprietary import). Its server is the
+  . store's file system 'store.fs', as for gpu_firmware (option board):
+  . this child and exynos_mfc start once the store is in use
+  + provides | + rom
+  + connect
+    + fs  | + child store.fs | prepend_resource: /proprietary/vendor/firmware
+    + rom | + parent
+
++ child exynos_mfc | binary: exynos_mfc | ram: 64M | caps: 400 | priority: driver
+  . the video decoder, the Multi-Format Codec of the Pixel 7
+  . (repos/pixel/src/driver/vdec/exynos_mfc), for the guest of the pkg vmm.
+  . The codec's own buffers of all sessions come from its RAM. It loads the
+  . firmware at the first session, the codec is off while there is none
+  + provides | + vdec
+  + connect
+    + platform       | + child platform
+    + dma            | + child platform
+    + rom dtb        | + parent | label: exynos_mfc-google_pixel7.dtb
+    + rom mfc_fw.bin | + child vdec_firmware
+    + rom            | + parent
+-
