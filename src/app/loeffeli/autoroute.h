@@ -42,6 +42,7 @@
  *                          ROM follows its gpu (chacheli/install.h), on the
  *                          CPU with '--route gpu=mesa26_gpu-softpipe'
  *   vdec                   'exynos_mfc', the video decoder (option vdec)
+ *   play                   'audio_mixer', the loudspeakers (option audio)
  *   vm                     'parent', the virtualization of core (for a
  *                          VMM)
  *   nic                    'network', the NIC router of the base image
@@ -54,7 +55,7 @@
  * board), 'modem_fw' and 'pixel_modem' those of the option modem,
  * 'gnss_fs' and 'bcm47765_gnss' those of the option gnss, 'pixel_aoc'
  * that of the option aoc, 'exynos_mfc' that of the option vdec,
- * 'sensor_stack' a pkg.
+ * 'audio_mixer' that of the option audio, 'sensor_stack' a pkg.
  *
  * A route of the types below gives a pkg access to input, the screen's
  * content, or hardware: chosen by a rule, it is a permission that the
@@ -155,6 +156,7 @@ namespace Loeffeli::Autoroute {
 
 		if (type == "gpu")                         return server_is("panthor_gpu");
 		if (type == "vdec")                        return server_is("exynos_mfc");
+		if (type == "play")                        return server_is("audio_mixer");
 		if (type == "vm")                          return server_is("parent");
 		if (type == "nic")                         return server_is("network");
 

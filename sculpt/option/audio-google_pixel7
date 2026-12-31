@@ -15,7 +15,8 @@ option
   . (repos/pixel/src/driver/audio/pixel), a client of the AoC driver
   . pixel_aoc (option aoc). Its config is audio_control's: in a call the
   . earpiece and the microphones, the AoC exchanging the speech with the
-  . modem; outside a call the loudspeakers, with nothing playing yet
+  . modem; outside a call the loudspeakers, for the apps with a route of
+  . 'play'
   + connect
     + platform    | + child platform
     + dma         | + child platform
@@ -39,14 +40,17 @@ option
     + rom | + parent
 
 + child audio_mixer | binary: record_play_mixer | ram: 2M | caps: 100 | priority: driver
-  . the driver's Record and Play sessions; nothing plays yet, its playback
-  . PCM stays closed. The microphones are Play clients of their own mixes
+  . the driver's Record and Play sessions. The sessions "left" and "right"
+  . of any app are mixed, the driver's playback PCM is closed while none
+  . plays, and in a call. The volume is low: the loudspeakers have no
+  . protection in the amp_mode of audio_control below. The microphones are
+  . Play clients of their own mixes ('-> left' does not match 'mic_left')
   + provides
     + record
     + play
   + config | jitter_ms: 10 | record_period_ms: 10 | warning_rate_ms: 1000
-    + mix left
-    + mix right
+    + mix left  | + play | label_suffix: -> left  | volume: 0.07 | jitter_ms: 30
+    + mix right | + play | label_suffix: -> right | volume: 0.07 | jitter_ms: 30
     + mix mic_left  | + play | label: pixel_audio -> mic_left  | jitter_ms: 20
     + mix mic_right | + play | label: pixel_audio -> mic_right | jitter_ms: 20
     + policy | label: pixel_audio -> left  | record: left

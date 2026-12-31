@@ -6,15 +6,14 @@
  * Records "left" and "right" in periods of 480 samples every 10 ms. Once a
  * sound (samples above 0.05) ended, it logs its duration, the cycles of
  * each channel (by sign changes), the frequency these give, and the peak.
- * "record_check: PASS" for 950...1050 cycles on both channels within 0.7 to
- * 1.3 s (the 1000 cycles of the guest's 1 s at 1 kHz), else "FAIL". The
- * limits are attributes of the config: min_cycles, max_cycles, min_ms,
- * max_ms.
+ * "record_check: PASS" for 950...1050 cycles on both channels within 0.9 to
+ * 1.1 s (the 1010 cycles of the guest's 1.01 s at 1 kHz) and at most 5 % of
+ * the sound in uneven half cycles, else "FAIL". The limits are attributes of
+ * the config: min_cycles, max_cycles, min_ms, max_ms, max_uneven.
  *
- * The cycles, not the frequency, are checked: the mixer converts the
- * sample rates by the timing it observes of its clients, under the two
- * levels of emulation the recorder got the second of sound in about 0.85 s
- * (2026-11-18), the sound content was complete.
+ * A half cycle is uneven if its length is off by more than 4 from the 24
+ * samples at 1 kHz: parts of the sound played at different speeds can keep
+ * the duration and the number of cycles.
  */
 
 /*
@@ -39,17 +38,27 @@ struct Record_check::Channel
 	unsigned flips  { 0 };
 	float    last   { 0 };
 	float    peak   { 0 };
+	unsigned length { 0 };  /* samples since the last flip */
+	unsigned total  { 0 };  /* samples up to the last flip */
+	unsigned uneven { 0 };  /* those of them in uneven half cycles */
 
 	void add(float v)
 	{
+		length++;
 		float const a = v < 0 ? -v : v;
 		if (a > peak) peak = a;
 		if (a < 0.05f) return;
-		if (last != 0 && (last > 0) != (v > 0)) flips++;
+		if (last != 0 && (last > 0) != (v > 0)) {
+			flips++;
+			total += length;
+			if (length < 20 || length > 28) uneven += length;
+			length = 0;
+		}
 		last = v;
 	}
 
 	unsigned cycles()        const { return flips / 2; }
+	unsigned uneven_percent() const { return total ? uneven * 100 / total : 0; }
 	unsigned hz(unsigned ms) const { return ms ? flips * 1000 / 2 / ms : 0; }
 };
 
@@ -64,8 +73,10 @@ struct Record_check::Main
 
 	unsigned const _min_cycles = _config.node().attribute_value("min_cycles", 950u);
 	unsigned const _max_cycles = _config.node().attribute_value("max_cycles", 1050u);
-	unsigned const _min_ms     = _config.node().attribute_value("min_ms",     700u);
-	unsigned const _max_ms     = _config.node().attribute_value("max_ms",     1300u);
+	unsigned const _min_ms     = _config.node().attribute_value("min_ms",     900u);
+	unsigned const _max_ms     = _config.node().attribute_value("max_ms",     1100u);
+
+	unsigned const _max_uneven = _config.node().attribute_value("max_uneven", 5u);
 
 	Record::Connection _left  { _env, "left"  };
 	Record::Connection _right { _env, "right" };
@@ -118,10 +129,12 @@ struct Record_check::Main
 		_done = true;
 		unsigned const ms = (unsigned)(_last_ms - _first_ms);
 		log("record_check: ", ms, " ms of sound in ", _periods, " periods, cycles left ",
-		    _ch[0].cycles(), " right ", _ch[1].cycles(), " (", _ch[0].hz(ms), " Hz), peak ",
+		    _ch[0].cycles(), " right ", _ch[1].cycles(), " (", _ch[0].hz(ms), " Hz), uneven ",
+		    _ch[0].uneven_percent(), " % ", _ch[1].uneven_percent(), " %, peak ",
 		    (unsigned)(_ch[0].peak * 1000), "/1000");
 		auto ok_cycles = [&] (Channel const &c) {
-			return c.cycles() >= _min_cycles && c.cycles() <= _max_cycles; };
+			return c.cycles() >= _min_cycles && c.cycles() <= _max_cycles
+			    && c.uneven_percent() <= _max_uneven; };
 		bool const ok = ms >= _min_ms && ms <= _max_ms && ok_cycles(_ch[0]) && ok_cycles(_ch[1]);
 		log("record_check: ", ok ? "PASS" : "FAIL");
 	}

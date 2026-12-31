@@ -4,10 +4,11 @@
  * \date   2026-11-18
  *
  * PCM_INFO of stream 0 (output, S16, 48 kHz), SET_PARAMS (stereo, periods of
- * 480 frames, 10 ms), PREPARE, START, then 1 s of a 1 kHz square wave in 100
- * periods with 4 of them in flight, STOP, RELEASE. Passes if every request
+ * 1102 frames, as PulseAudio's, no multiple of the 10 ms the VMM plays at
+ * once), PREPARE, START, then 1.01 s of a 1 kHz square wave in 44 periods with
+ * 4 of them in flight, STOP, RELEASE. Passes if every request
  * is answered OK and the device returns the periods at the pace of
- * playback: the last one 0.8 to 1.5 s after the first was sent. The sound
+ * playback: the last one 0.9 to 1.2 s after the first was sent. The sound
  * itself is checked outside: on Qemu in its wav file, in the VMM by
  * test-record_check behind the mixer.
  */
@@ -22,8 +23,8 @@ enum {
 	R_PCM_INFO = 0x100, R_PCM_SET_PARAMS, R_PCM_PREPARE, R_PCM_RELEASE,
 	R_PCM_START, R_PCM_STOP, S_OK = 0x8000,
 	FMT_S16 = 5, RATE_48000 = 7,
-	FRAMES = 480, CHANNELS = 2, PERIOD_BYTES = FRAMES * CHANNELS * 2,
-	PERIODS = 100, IN_FLIGHT = 4,
+	FRAMES = 1102, CHANNELS = 2, PERIOD_BYTES = FRAMES * CHANNELS * 2,
+	PERIODS = 44, IN_FLIGHT = 4,
 	CONTROLQ = 0, TXQ = 2,
 	DESC_NEXT = 1, DESC_WRITE = 2,
 };
@@ -150,10 +151,10 @@ int test_main(void const *dtb)
 		if (sent < PERIODS) tx_post((unsigned)slot, sent++);
 	}
 	u64 const ms = (now() - start) * 1000 / freq();
-	puts("vm_guest snd_tone: 100 periods in "); put_dec(ms); puts(" ms\n");
+	puts("vm_guest snd_tone: "); put_dec(PERIODS); puts(" periods in "); put_dec(ms); puts(" ms\n");
 
 	if (pcm(R_PCM_STOP))    FAIL("STOP");
 	if (pcm(R_PCM_RELEASE)) FAIL("RELEASE");
 
-	return result("snd_tone", ms >= 800 && ms <= 1500, "not at the pace of playback");
+	return result("snd_tone", ms >= 900 && ms <= 1200, "not at the pace of playback");
 }

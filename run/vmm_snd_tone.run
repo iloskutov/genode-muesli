@@ -2,7 +2,7 @@
 # The VMM of goa-packages runs the bare-metal guest 'snd_tone': 1 s of a
 # 1 kHz square wave over virtio-snd, played by the VMM into the Play
 # sessions "left" and "right" of record_play_mixer; test-record_check records
-# both signals and checks duration and frequency. The same image on Qemu
+# both signals and checks duration, cycles and evenness. The same image on Qemu
 # (its wav backend, checked by tool/vm_guest_wav): tool/vm_guest_qemu snd_tone
 #
 #   cd build/arm_v8a && make run/vmm_snd_tone KERNEL=hw BOARD=virt_qemu_arm_v8a
